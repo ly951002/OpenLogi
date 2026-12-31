@@ -13,6 +13,10 @@ const RUN_SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const RUN_VALUE: &str = "OpenLogiAgent";
 
 pub(super) fn reconcile(enabled: bool) {
+    // 测试配置与正式版共用同一个 Windows 登录启动项，不能覆盖或删除它。
+    if openlogi_core::paths::is_dev_profile() {
+        return;
+    }
     if let Err(e) = apply(enabled) {
         warn!(error = %e, enabled, "agent autostart reconcile failed");
     }
