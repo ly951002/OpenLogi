@@ -500,14 +500,35 @@ fn key_combo_modifier_bits() {
     assert_wire(&combo("PrintScreen"), "0046");
 }
 
-/// A bare-modifier hold crosses the wire as its variant index and one byte of
-/// modifier bits. Appended at the end of `Action`, so every earlier index is
-/// unchanged.
+/// 旧配置的低位标志沿用原有变长编码。
 #[test]
 fn hold_modifier_bits() {
     use openlogi_core::binding::Action;
     let ctrl_shift = "Ctrl+Shift".parse().expect("valid modifier set");
     assert_wire(&Action::HoldModifier(ctrl_shift), "3d06");
+}
+
+#[test]
+#[cfg(target_os = "windows")]
+fn sided_modifiers_wire_format() {
+    assert_wire(&Action::HoldModifier("RAlt".parse().unwrap()), "3dfb0008");
+    assert_wire(&"LCtrl+RAlt+F12".parse::<KeyCombo>().unwrap(), "fb000945");
+    assert_wire(&"RCtrl+LAlt+F12".parse::<KeyCombo>().unwrap(), "fb000645");
+    assert_wire(&"RShift+Space".parse::<KeyCombo>().unwrap(), "fb00202c");
+}
+
+#[test]
+fn invalid_sided_modifiers_on_wire_are_rejected() {
+    for bits in [0x0808_u16, 0x0300, 0x3000, 0x8000] {
+        let mut encoded = bincode::DefaultOptions::new().serialize(&bits).unwrap();
+        bincode::DefaultOptions::new()
+            .deserialize::<openlogi_core::binding::BareModifiers>(&encoded)
+            .unwrap_err();
+        encoded.push(0x04);
+        bincode::DefaultOptions::new()
+            .deserialize::<KeyCombo>(&encoded)
+            .unwrap_err();
+    }
 }
 
 /// The Easy-Switch channel actions are unit variants appended after

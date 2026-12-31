@@ -196,6 +196,7 @@ pub use succession::Identity;
 ///      button or an Actions Ring slot.
 /// v47: `FlowStatus::edge_off` and [`FlowEdgeOff`] appended — why moving the
 ///      pointer off a screen edge cannot switch from this computer.
+///      Windows 定制版将独立修饰键和组合键的标志扩展为 u16，保留左右位置。
 pub const PROTOCOL_VERSION: u32 = 47;
 
 /// Environment variable through which the agent hands a supervised helper the

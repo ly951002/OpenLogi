@@ -6,7 +6,7 @@ use nutype::nutype;
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use thiserror::Error;
 
-use super::modifiers::Modifiers;
+use super::modifiers::{ModifierSelectionError, Modifiers};
 
 /// USB HID keyboard usage supported by custom shortcuts.
 ///
@@ -134,7 +134,7 @@ pub struct KeyCombo {
 
 #[derive(Serialize, Deserialize)]
 struct KeyComboWire {
-    modifiers: u8,
+    modifiers: u16,
     key: KeyboardUsage,
 }
 
@@ -145,7 +145,7 @@ impl TryFrom<KeyComboWire> for KeyCombo {
         let modifiers = Modifiers::from_bits(value.modifiers)
             .ok_or(KeyComboParseError::InvalidModifiers(value.modifiers))?;
         Ok(Self {
-            modifiers,
+            modifiers: modifiers.checked()?,
             key: value.key,
         })
     }
@@ -209,19 +209,19 @@ impl KeyCombo {
     /// Whether the chord includes Shift.
     #[must_use]
     pub const fn has_shift(&self) -> bool {
-        self.modifiers.contains(Modifiers::SHIFT)
+        self.modifiers.shift_side().is_some()
     }
 
     /// Whether the chord includes Control.
     #[must_use]
     pub const fn has_control(&self) -> bool {
-        self.modifiers.contains(Modifiers::CONTROL)
+        self.modifiers.control_side().is_some()
     }
 
     /// Whether the chord includes Option/Alt.
     #[must_use]
     pub const fn has_option(&self) -> bool {
-        self.modifiers.contains(Modifiers::OPTION)
+        self.modifiers.alt_side().is_some()
     }
 
     /// Whether the chord includes the logo key, written `Super`, `Win`, or
@@ -279,7 +279,10 @@ pub enum KeyComboParseError {
     UnknownToken(String),
     /// Serialized modifier bits contain an unknown flag.
     #[error("unsupported shortcut modifier bits: {0:#04x}")]
-    InvalidModifiers(u8),
+    InvalidModifiers(u16),
+    /// 修饰键的位置无效。
+    #[error(transparent)]
+    Selection(#[from] ModifierSelectionError),
 }
 
 impl FromStr for KeyCombo {
@@ -299,7 +302,7 @@ impl FromStr for KeyCombo {
                 return Err(KeyComboParseError::UnknownToken(raw.to_string()));
             }
             if let Some(modifier) = Modifiers::from_token(token) {
-                modifiers |= modifier;
+                modifiers.add_token(modifier, token)?;
                 continue;
             }
             if key.is_some() {
