@@ -372,6 +372,14 @@ Windows x64 custom build for [{REPO}](https://github.com/{REPO}).
 - Automated checks passed: Windows tests, shortcut recording, IPC, package layout and version checks.
 - Hardware and Typeless tests were not run by this workflow.
 
+### One-time migration from 1.0.2221
+
+Custom versions now follow upstream. Windows Installer cannot automatically downgrade the old MSI.
+
+1. Back up your configuration and quit OpenLogi.
+2. Uninstall OpenLogi 1.0.2221 in Windows Settings, then install `{plan.packages[0]}`.
+3. Start OpenLogi and check your button mappings, app profiles and update settings. Restore the backup if needed.
+
 ### SHA-256
 
 ```text
@@ -402,7 +410,7 @@ Windows x64 custom build for [{REPO}](https://github.com/{REPO}).
     current.update(fields)
     verify_remote(plan, current, hashes)
     check_refs(plan, api)
-    released = api.request("PATCH", endpoint, {**fields, "draft": False, "prerelease": False})
+    released = api.request("PATCH", endpoint, {**fields, "draft": False, "prerelease": False, "make_latest": "true"})
     if released["draft"]:
         raise RuntimeError("发布未完成")
     verify_remote(plan, released, hashes)

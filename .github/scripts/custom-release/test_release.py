@@ -199,6 +199,9 @@ class ReleaseTest(unittest.TestCase):
         self.assertEqual(self.plan.packages, ("OpenLogi-0.9.1-custom-x64.msi", "OpenLogi-0.9.1-custom-x64.zip"))
         self.publish()
         self.assertEqual(self.api.release["name"], "OpenLogi v0.9.1 Custom")
+        for instruction in ("1.0.2221", "Back up", "quit OpenLogi", "Uninstall", self.plan.packages[0]):
+            self.assertIn(instruction, self.api.release["body"])
+        self.assertEqual(self.api.release["make_latest"], "true")
 
     def test_another_commit_cannot_replace_a_published_version(self):
         self.publish()
