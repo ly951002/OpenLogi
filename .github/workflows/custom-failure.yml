@@ -1,0 +1,40 @@
+name: Report custom workflow failure
+
+on:
+  workflow_call:
+    inputs:
+      results:
+        required: true
+        type: string
+      upstream:
+        type: string
+      candidate:
+        type: string
+      notify_issue:
+        type: boolean
+        default: false
+
+permissions:
+  issues: write
+
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Report failure and optionally notify the configured issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE: ${{ inputs.notify_issue && vars.CUSTOM_SYNC_ISSUE || '' }}
+          UPSTREAM: ${{ inputs.upstream }}
+          CANDIDATE: ${{ inputs.candidate }}
+          RESULTS: ${{ inputs.results }}
+        run: |
+          url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT"
+          failed=$(jq -r 'to_entries | map(select(.value.result=="failure") | .key) | join(", ")' <<< "$RESULTS")
+          echo "::error::Custom workflow failed in $failed. See $url"
+          printf 'Custom workflow failed in %s. [Run log](%s)\n\nCustom %s · upstream %s · candidate %s\n' \
+            "$failed" "$url" "$GITHUB_SHA" "${UPSTREAM:-see log}" "${CANDIDATE:-none}" >> "$GITHUB_STEP_SUMMARY"
+          if [[ -n "$ISSUE" ]]; then
+            [[ "$ISSUE" =~ ^[1-9][0-9]*$ ]]
+            gh issue comment "$ISSUE" --repo "$GITHUB_REPOSITORY" --body-file "$GITHUB_STEP_SUMMARY"
+          fi

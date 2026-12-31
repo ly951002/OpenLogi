@@ -9,6 +9,16 @@ on:
         description: Expected custom commit (optional for manual runs)
         type: string
         required: false
+      expected_version:
+        description: Upstream version verified by sync
+        type: string
+      expected_upstream_sha:
+        description: Upstream release commit verified by sync
+        type: string
+      repair_only:
+        description: Only restore the feed from an existing release
+        type: boolean
+        default: false
       verify_signing:
         description: Sign and verify without publishing, even if publish is selected
         type: boolean
@@ -31,6 +41,11 @@ permissions:
 # 只有在仓库中明确指定自有 Pages 地址和公钥后，才能生成可更新的版本。
 env:
   EXPECTED_SHA: ${{ inputs.expected_sha }}
+  EXPECTED_UPSTREAM_SHA: ${{ inputs.expected_upstream_sha }}
+  EXPECTED_UPSTREAM_VERSION: ${{ inputs.expected_version }}
+  REPAIR_ONLY: ${{ inputs.repair_only }}
+  # 手动验证签名优先，同一版本可以重复验证但不能重复发布。
+  PUBLISH_REQUESTED: ${{ github.event_name == 'workflow_dispatch' && inputs.publish && !inputs.verify_signing }}
   OPENLOGI_UPDATE_BASE_URL: ${{ vars.CUSTOM_PAGES_BASE_URL }}
   OPENLOGI_UPDATE_MINISIGN_PUBLIC_KEY: ${{ vars.CUSTOM_MINISIGN_PUBLIC_KEY }}
 
@@ -39,8 +54,7 @@ jobs:
     if: github.repository == 'ly951002/OpenLogi' && github.ref == 'refs/heads/custom'
     runs-on: ubuntu-latest
     outputs:
-      # 手动验证签名时，即使同时勾选发布，也不上传签名文件、不发布或部署。
-      publish: ${{ github.event_name == 'push' || (inputs.publish && !inputs.verify_signing) }}
+      publish: ${{ steps.plan.outputs.publish }}
       build: ${{ steps.plan.outputs.build }}
       repair: ${{ steps.plan.outputs.repair }}
       version: ${{ steps.plan.outputs.version }}
@@ -71,13 +85,11 @@ jobs:
       artifact: ${{ steps.packages.outputs.artifact-id }}
       build_date: ${{ steps.bundle.outputs.build_date }}
     env:
+      BASE_SHA: ${{ needs.prepare.outputs.base }}
       RUST_TEST_THREADS: '1'
       RUST_MIN_STACK: '16777216'
       CARGO_PROFILE_DEV_DEBUG: '0'
       CARGO_PROFILE_TEST_DEBUG: '0'
-      CARGO_PROFILE_RELEASE_LTO: 'off'
-      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
-      CARGO_PROFILE_RELEASE_OPT_LEVEL: '2'
     steps:
       - uses: actions/checkout@v7
         with:
@@ -95,25 +107,13 @@ jobs:
       - name: Check source and run Windows regression tests
         shell: pwsh
         run: ./.github/scripts/custom-release/verify.ps1
-      - name: Stamp custom version in the runner checkout
-        env:
-          VERSION: ${{ needs.prepare.outputs.version }}
-        run: cargo run --locked -p xtask -- release stamp-version --version "$env:VERSION"
-      - name: Compile four x64 executables with the static CRT
-        env:
-          RUSTFLAGS: -C target-feature=+crt-static
-        run: cargo build --locked --release --target x86_64-pc-windows-msvc -p openlogi-desktop -p openlogi-overlay -p openlogi-agent -p openlogi --bin openlogi-desktop --bin openlogi-overlay --bin openlogi-agent --bin openlogi
-      - name: Create and verify the portable ZIP and MSI
+      - name: Build x64 binaries and verify the portable ZIP and MSI
         id: bundle
         shell: pwsh
+        env:
+          EXPECTED_VERSION: ${{ needs.prepare.outputs.version }}
         run: |
-          $PSNativeCommandUseErrorActionPreference = $true
-          $tools = Join-Path $env:RUNNER_TEMP wix
-          dotnet tool install wix --version 6.0.2 --tool-path $tools
-          $env:PATH = "$tools;$env:PATH"
-          wix extension add WixToolset.UI.wixext/6.0.2
-          wix extension add WixToolset.Util.wixext/6.0.2
-          ./.github/scripts/custom-release/package.ps1
+          ./.github/scripts/custom-release/build.ps1
           "build_date=$([datetime]::UtcNow.ToString('yyyy-MM-dd'))" >> $env:GITHUB_OUTPUT
       - uses: actions/upload-artifact@v7
         id: packages
@@ -146,6 +146,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y minisign
       - name: Sign and verify MSI, ZIP and update manifest
         env:
+          BASE_SHA: ${{ needs.prepare.outputs.base }}
           OPENLOGI_UPDATE_MINISIGN_SECRET_KEY: ${{ secrets.CUSTOM_MINISIGN_SECRET_KEY }}
         run: python3 .github/scripts/custom-release/release.py sign
       - uses: actions/upload-artifact@v7
@@ -184,7 +185,7 @@ jobs:
           BUILD_DATE: ${{ needs.build.outputs.build_date }}
         run: python3 .github/scripts/custom-release/release.py publish
 
-  # 同一提交已存在完整 Release 时，只重新验证下载和部署清单。
+  # 同一版本已存在完整 Release 时，只重新验证下载和部署清单。
   feed:
     needs: [prepare, publish]
     outputs:
@@ -204,6 +205,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y minisign
       - name: Download and verify all public release files
         env:
+          BASE_SHA: ${{ needs.prepare.outputs.base }}
           GH_TOKEN: ${{ github.token }}
         run: python3 .github/scripts/custom-release/release.py feed
       - id: feed
@@ -230,3 +232,33 @@ jobs:
       - uses: actions/deploy-pages@v4
         with:
           artifact_name: ${{ needs.feed.outputs.artifact }}
+
+  confirm:
+    needs: [prepare, deploy]
+    if: "!cancelled() && needs.deploy.result == 'success'"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install Minisign
+        run: sudo apt-get update && sudo apt-get install -y minisign
+      - name: Verify the public Pages manifest and its signature
+        env:
+          BASE_SHA: ${{ needs.prepare.outputs.base }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/custom-release/release.py confirm
+
+  notify:
+    needs: [prepare, build, sign, publish, feed, deploy, confirm]
+    if: failure() && github.repository == 'ly951002/OpenLogi' && github.ref == 'refs/heads/custom'
+    permissions:
+      issues: write
+    uses: ./.github/workflows/custom-failure.yml
+    with:
+      results: ${{ toJSON(needs) }}
+      upstream: ${{ needs.prepare.outputs.base }}
+      candidate: ${{ github.sha }}
+      notify_issue: ${{ github.event_name == 'workflow_dispatch' && inputs.publish && !inputs.verify_signing }}

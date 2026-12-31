@@ -17,6 +17,7 @@ import release as r
 class FakeGitHub:
     def __init__(self, plan):
         self.head = plan.sha
+        self.master = plan.base
         self.tag = None
         self.release = None
         self.uploads = 0
@@ -24,6 +25,8 @@ class FakeGitHub:
         self.fail_at = 0
 
     def request(self, method, path, data=None):
+        if path == "/git/ref/heads/master":
+            return {"object": {"sha": self.master}}
         if path == "/git/ref/heads/custom":
             return {"object": {"sha": self.head}}
         if path.startswith("/git/ref/tags/"):
@@ -59,6 +62,50 @@ class FakeGitHub:
             self.head = "d" * 40
 
 
+class VersionTest(unittest.TestCase):
+    def test_canonical_stable_tag_and_msi_limits(self):
+        for tag in ("v0.9.1", "v0.10.0", "v1.0.0", "v255.255.65535"):
+            self.assertEqual(r.version(tag), tag[1:])
+        for tag in ("0.9.1", "v0.09.1", "v0.9", "v0.9.1.1", "v0.9.1-custom",
+                    "v0.9.1-beta.1", "v0.9.1+build", "v256.0.0", "v0.256.0",
+                    "v0.9.65536", "v0.9.1\n", "v０.9.1"):
+            with self.subTest(tag=tag), self.assertRaises(ValueError):
+                r.version(tag)
+
+    def test_release_must_be_published_and_resolve_to_a_commit(self):
+        item = dict(tag_name="v0.9.1", draft=False, prerelease=False)
+        commit = dict(type="commit", sha="a" * 40)
+        for overrides in [dict(draft=True), dict(prerelease=True), dict(tag_name="v0.9.2")]:
+            with patch.object(r, "upstream_json", return_value=item | overrides), self.assertRaises(RuntimeError):
+                r.upstream_commit("v0.9.1")
+        for refs in [[{"object": commit}], [{"object": dict(type="tag", sha="b" * 40)}, {"object": commit}]]:
+            with patch.object(r, "upstream_json", side_effect=[item, *refs]):
+                self.assertEqual(r.upstream_commit("v0.9.1"), commit["sha"])
+
+    def test_tagged_commit_and_custom_checkout_must_agree(self):
+        sha, base = "a" * 40, "b" * 40
+        for changed in [sha, base]:
+            def workspace(ref=None):
+                return "0.9.0" if ref == changed else "0.9.1"
+
+            with (self.subTest(changed=changed), patch.object(r, "git", side_effect=["false", sha, base]),
+                  patch.object(r, "workspace_version", workspace), patch.object(r, "upstream_commit", return_value=base),
+                  self.assertRaisesRegex(RuntimeError, "工作区版本不一致")):
+                r.Plan.checkout()
+
+    def test_post_release_commits_may_be_tested_but_not_published(self):
+        sha, base, development = "a" * 40, "b" * 40, "c" * 40
+        with patch.object(r, "workspace_version", return_value="0.9.1"), \
+                patch.object(r, "upstream_commit", return_value=base):
+            with patch.object(r, "git", side_effect=["false", sha, base]):
+                self.assertEqual(r.Plan.checkout().version, "0.9.1")
+            with patch.object(r, "git", side_effect=["false", sha, base, development]), \
+                    self.assertRaisesRegex(RuntimeError, "禁止发布"):
+                r.Plan.checkout(publishing=True)
+            with patch.object(r, "git", side_effect=["false", sha, base, base]):
+                self.assertEqual(r.Plan.checkout(publishing=True).base, base)
+
+
 class ReleaseTest(unittest.TestCase):
     def setUp(self):
         temp_keys = tempfile.TemporaryDirectory()
@@ -68,13 +115,14 @@ class ReleaseTest(unittest.TestCase):
         subprocess.run(["minisign", "-G", "-W", "-p", pub, "-s", key],
                        stdout=subprocess.DEVNULL, check=True)
         env = patch.dict(os.environ, {
+            "REPAIR_ONLY": "false", "EXPECTED_UPSTREAM_SHA": "",
             "OPENLOGI_UPDATE_BASE_URL": "https://ly951002.github.io/OpenLogi",
             "OPENLOGI_UPDATE_MINISIGN_PUBLIC_KEY": pub.read_text().splitlines()[1],
             "OPENLOGI_UPDATE_MINISIGN_SECRET_KEY": base64.b64encode(key.read_bytes()).decode(),
         })
         env.start()
         self.addCleanup(env.stop)
-        self.plan = r.Plan("a" * 40, "b" * 40, "20261230", 2216)
+        self.plan = r.Plan("a" * 40, "b" * 40, "v0.9.1")
         self.api = FakeGitHub(self.plan)
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -146,12 +194,46 @@ class ReleaseTest(unittest.TestCase):
         self.assertIsNone(self.api.release)
 
     def test_version_and_tag(self):
-        self.assertEqual(self.plan.version, "1.0.2216")
-        self.assertEqual(self.plan.tag, "custom-20261230-aaaaaaaaaaaa")
-        self.assertEqual(r.version(65535), "1.0.65535")
-        self.assertEqual(r.version(65536), "1.1.0")
-        with self.assertRaises(ValueError):
-            r.version(65536 * 256)
+        self.assertEqual(self.plan.version, "0.9.1")
+        self.assertEqual(self.plan.tag, "v0.9.1-custom")
+        self.assertEqual(self.plan.packages, ("OpenLogi-0.9.1-custom-x64.msi", "OpenLogi-0.9.1-custom-x64.zip"))
+        self.publish()
+        self.assertEqual(self.api.release["name"], "OpenLogi v0.9.1 Custom")
+
+    def test_another_commit_cannot_replace_a_published_version(self):
+        self.publish()
+        original = json.dumps(self.api.release)
+        self.api.head = "c" * 40
+        self.plan = r.Plan(self.api.head, self.plan.base, self.plan.upstream_tag)
+        self.publish()
+        self.assertEqual(self.api.uploads, 7)
+        self.assertEqual(json.dumps(self.api.release), original)
+
+    def test_manual_builds_repeat_without_publishing_or_repairing(self):
+        self.publish()
+        with patch.object(r, "current_feed", return_value=True) as check:
+            self.assertEqual(r.prepare(self.plan, self.api, False),
+                             dict(build="true", repair="false", publish="false"))
+            check.assert_not_called()
+            self.assertEqual(r.prepare(self.plan, self.api, True),
+                             dict(build="false", repair="false", publish="true"))
+            check.return_value = False
+            self.assertEqual(r.prepare(self.plan, self.api, True),
+                             dict(build="false", repair="true", publish="true"))
+        self.assertEqual(self.api.uploads, 7)
+
+    def test_tag_reassignment_and_unrelated_draft_block_publication(self):
+        self.publish()
+        self.api.tag = "d" * 40
+        with self.assertRaises(RuntimeError):
+            self.publish()
+        self.api.tag = None
+        self.api.release["draft"] = True
+        self.api.head = "c" * 40
+        self.plan = r.Plan(self.api.head, self.plan.base, self.plan.upstream_tag)
+        with self.assertRaises(RuntimeError):
+            self.publish()
+        self.assertEqual(self.api.uploads, 7)
 
     def test_existing_feed_must_match_signed_release_before_skipping(self):
         self.publish()
@@ -186,6 +268,54 @@ class ReleaseTest(unittest.TestCase):
         self.assertIn("2026-12-31 UTC", self.api.release["body"])
         self.publish()
         self.assertEqual(self.api.uploads, 7)
+
+    def test_old_numbering_is_history_and_newer_stable_blocks_rollback(self):
+        history = [{"tag_name": "custom-20261231-e2c69db3c6e6", "draft": False},
+                   {"tag_name": "v1.0.0-custom", "draft": True},
+                   {"tag_name": "v1.0.0-custom", "draft": False, "prerelease": True}]
+        with patch.object(self.api, "request", return_value=history):
+            self.assertIsNone(r.find_release(self.plan, self.api))
+            history.append({"tag_name": "v0.10.0-custom", "draft": False})
+            with self.assertRaisesRegex(RuntimeError, "禁止回退"):
+                r.find_release(self.plan, self.api)
+
+    def test_repair_never_rebuilds_or_resigns_missing_release(self):
+        with patch.dict(os.environ, {"REPAIR_ONLY": "true"}), self.assertRaisesRegex(RuntimeError, "禁止重新构建"):
+            r.prepare(self.plan, self.api, True)
+        self.assertEqual(self.api.uploads, 0)
+
+    def test_verify_public_feed_after_deploy_does_not_republish(self):
+        self.publish()
+        with patch.object(r.time, "sleep") as wait, patch.object(r, "current_feed") as check:
+            check.side_effect = [False, True]
+            r.confirm_feed(self.plan, self.api)
+            wait.assert_called_once()
+            check.side_effect = None
+            check.return_value = False
+            with self.assertRaisesRegex(RuntimeError, "线上清单"):
+                r.confirm_feed(self.plan, self.api)
+        self.assertEqual(self.api.uploads, 7)
+
+    def test_synchronized_publication_requires_three_matching_inputs(self):
+        env = dict(GITHUB_ACTIONS="true", GITHUB_REPOSITORY=r.REPO, GITHUB_REF="refs/heads/custom",
+                   GITHUB_SHA=self.plan.sha, GITHUB_EVENT_NAME="workflow_dispatch", PUBLISH_REQUESTED="true",
+                   GITHUB_ACTOR="github-actions[bot]", EXPECTED_SHA=self.plan.sha,
+                   EXPECTED_UPSTREAM_SHA=self.plan.base, EXPECTED_UPSTREAM_VERSION=self.plan.version)
+        with patch.dict(os.environ, env):
+            r.check_context(self.plan)
+            for key, value in [("EXPECTED_UPSTREAM_VERSION", "0.9.2"), ("EXPECTED_UPSTREAM_SHA", "c" * 40),
+                               ("EXPECTED_SHA", ""), ("GITHUB_EVENT_NAME", "push")]:
+                with patch.dict(os.environ, {key: value}), self.assertRaises(RuntimeError):
+                    r.check_context(self.plan)
+            with patch.dict(os.environ, {"EXPECTED_UPSTREAM_SHA": "", "EXPECTED_UPSTREAM_VERSION": ""}):
+                with self.assertRaisesRegex(RuntimeError, "缺少同步验证记录"):
+                    r.check_context(self.plan)
+                with patch.dict(os.environ, {"GITHUB_ACTOR": "maintainer"}):
+                    r.check_context(self.plan)
+            self.api.master = "c" * 40
+            with self.assertRaisesRegex(RuntimeError, "master"):
+                self.publish()
+        self.assertEqual(self.api.uploads, 0)
 
     def test_only_the_requested_fork_branch_and_verified_commit_are_allowed(self):
         env = {"GITHUB_ACTIONS": "true", "GITHUB_REPOSITORY": r.REPO,

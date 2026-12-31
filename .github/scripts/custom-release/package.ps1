@@ -1,4 +1,4 @@
-# 在完成版本写入和编译的仓库根目录运行，所有包只使用本次构建的四个程序。
+# 在编译完成的仓库根目录运行，直接核对上游版本，不改写工作区。
 [CmdletBinding()]
 param(
     [string]$Binaries = 'target/x86_64-pc-windows-msvc/release',
@@ -10,6 +10,9 @@ $script = Join-Path $PSScriptRoot 'release.py'
 $plan = python $script plan | ConvertFrom-Json
 if ($LASTEXITCODE) { throw '读取版本信息失败' }
 $version = $plan.version
+if ($env:EXPECTED_VERSION -and $env:EXPECTED_VERSION -cne $version) {
+    throw "准备任务和打包任务的版本不一致"
+}
 $bin = (Resolve-Path -LiteralPath $Binaries).Path
 if (Test-Path -LiteralPath $Output) { throw "请使用新的输出目录，避免混入旧文件 $Output" }
 

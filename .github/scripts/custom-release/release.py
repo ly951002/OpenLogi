@@ -8,10 +8,12 @@ import os
 import re
 import subprocess
 import tempfile
+import time
+import tomllib
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime
 from pathlib import Path
 
 REPO = "ly951002/OpenLogi"
@@ -20,46 +22,78 @@ MANIFEST = "latest.json"
 SUMS = "SHA256SUMS.txt"
 
 
-def version(count):
-    # Windows Installer 只比较前三段，次版本和修订号分别占 8 位和 16 位。
-    minor, patch = divmod(count, 65536)
-    if count <= 0 or minor > 255:
-        raise ValueError("提交数超出 MSI 版本范围")
-    return f"1.{minor}.{patch}"
+def version(tag):
+    number = r"(?:0|[1-9][0-9]{0,4})"
+    if not re.fullmatch(rf"v{number}\.{number}\.{number}", tag):
+        raise ValueError("需要上游三段数字正式版标签")
+    major, minor, patch = map(int, tag[1:].split("."))
+    if major > 255 or minor > 255 or patch > 65535:
+        raise ValueError("上游版本超出 MSI 版本范围")
+    return tag[1:]
 
 
 def git(*args):
-    return subprocess.check_output(["git", *args], text=True).strip()
+    return subprocess.check_output(["git", *args], encoding="utf-8").strip()
+
+
+def workspace_version(commit=None):
+    content = git("show", f"{commit}:Cargo.toml") if commit else Path("Cargo.toml").read_text(encoding="utf-8")
+    return tomllib.loads(content)["workspace"]["package"]["version"]
+
+
+def upstream_json(path):
+    # 只读取上游公开记录，不转发 Fork 的令牌。
+    with urllib.request.urlopen("https://api.github.com/repos/AprilNEA/OpenLogi" + path, timeout=30) as response:
+        return json.load(response)
+
+
+def upstream_commit(tag):
+    version(tag)
+    item = upstream_json("/releases/tags/" + tag)
+    if item["draft"] or item["prerelease"] or item["tag_name"] != tag:
+        raise RuntimeError("上游未发布对应正式版")
+    # 正式版可能使用附注标签，Release 的 target_commitish 也可能只是 master。
+    ref = upstream_json("/git/ref/tags/" + tag)["object"]
+    if ref["type"] == "tag":
+        ref = upstream_json("/git/tags/" + ref["sha"])["object"]
+    if ref["type"] != "commit" or not re.fullmatch("[0-9a-f]{40}", ref["sha"]):
+        raise RuntimeError("上游标签未指向有效提交")
+    return ref["sha"]
 
 
 @dataclass(frozen=True)
 class Plan:
     sha: str
     base: str
-    date: str
-    count: int
+    upstream_tag: str
 
     @classmethod
-    def checkout(cls):
+    def checkout(cls, *, pinned_base=None, publishing=False):
         if git("rev-parse", "--is-shallow-repository") != "false":
-            raise RuntimeError("生成版本号需要完整历史")
+            raise RuntimeError("核对上游正式标签需要完整历史")
         sha = git("rev-parse", "HEAD")
-        base = git("merge-base", "origin/master", sha)
-        timestamp = int(git("show", "-s", "--format=%ct", sha))
-        date = datetime.fromtimestamp(timestamp, timezone.utc).strftime("%Y%m%d")
-        return cls(sha, base, date, int(git("rev-list", "--count", sha)))
+        tag = "v" + workspace_version()
+        expected = version(tag)
+        base = pinned_base or upstream_commit(tag)
+        if not re.fullmatch("[0-9a-f]{40}", base) or git("merge-base", base, sha) != base:
+            raise RuntimeError("定制提交未包含上游正式版本")
+        if workspace_version(base) != expected or workspace_version(sha) != expected:
+            raise RuntimeError("上游标签、提交与当前工作区版本不一致")
+        if publishing and git("merge-base", "origin/master", sha) != base:
+            raise RuntimeError("定制版的上游基础提交与正式标签不一致，禁止发布")
+        return cls(sha, base, tag)
 
     @property
     def version(self):
-        return version(self.count)
+        return version(self.upstream_tag)
 
     @property
     def tag(self):
-        return f"custom-{self.date}-{self.sha[:12]}"
+        return self.upstream_tag + "-custom"
 
     @property
     def stem(self):
-        return f"OpenLogi-{self.tag}-windows-x86_64"
+        return f"OpenLogi-{self.version}-custom-x64"
 
     @property
     def packages(self):
@@ -73,9 +107,8 @@ class Plan:
     def downloads(self):
         return f"https://github.com/{REPO}/releases/download/{self.tag}/"
 
-    @property
-    def marker(self):
-        return f"<!-- openlogi-custom {self.sha} -->"
+    def marker(self, commit):
+        return f"<!-- openlogi-custom {commit} upstream {self.base} -->"
 
 
 def digest(path):
@@ -194,6 +227,20 @@ def current_feed(item, fetch=download):
     return True
 
 
+def confirm_feed(plan, api):
+    item = preflight(plan, api)
+    if not item or item["draft"]:
+        raise RuntimeError("更新清单缺少对应的正式版本")
+    # Pages 部署成功后，公开地址可能暂时仍返回上一版清单。
+    for attempt in range(6):
+        if attempt:
+            time.sleep(15)
+        if current_feed(item):
+            print(f"已验证线上清单和签名 {plan.tag}")
+            return
+    raise RuntimeError("线上清单或签名与已发布附件不一致")
+
+
 def feed(plan, api, site, fetch=download):
     item = preflight(plan, api)
     if not item or item["draft"]:
@@ -207,7 +254,7 @@ def feed(plan, api, site, fetch=download):
             if "sha256:" + digest(path) != asset["digest"]:
                 raise RuntimeError(f"公开附件摘要不一致 {name}")
         verify_files(plan, folder)
-        check_refs(plan, api)
+        check_refs(plan, api, published=item)
         dest = site / "channels/stable"
         dest.mkdir(parents=True)
         for name in (MANIFEST, MANIFEST + ".minisig"):
@@ -241,27 +288,41 @@ class GitHub:
         self.request("POST", f"/releases/{release_id}/assets?name={path.name}", path)
 
 
-def check_refs(plan, api):
+def check_refs(plan, api, *, published=None):
     if api.request("GET", "/git/ref/heads/custom")["object"]["sha"] != plan.sha:
         raise RuntimeError("custom 已更新，停止发布旧提交")
+    if os.getenv("EXPECTED_UPSTREAM_SHA") and api.request("GET", "/git/ref/heads/master")["object"]["sha"] != plan.base:
+        raise RuntimeError("Fork master 已更新，停止发布旧提交")
     tag = api.request("GET", "/git/ref/tags/" + plan.tag)
-    if tag and tag["object"]["sha"] != plan.sha:
-        raise RuntimeError("已有标签指向其他提交")
-    return tag
+    if published:
+        if not tag or tag["object"]["sha"] != published["target_commitish"]:
+            raise RuntimeError("已发布版本的标签缺失或提交不符")
+    elif tag:
+        raise RuntimeError("定制标签已存在，不能复用")
 
 
 def find_release(plan, api):
     page = 1
+    existing = None
     while True:
         batch = api.request("GET", f"/releases?per_page=100&page={page}")
         for item in batch:
+            # 只比较新规则的正式标签。历史版 1.0.2221、草稿及测试版不参与排序。
+            tag = item["tag_name"]
+            if tag.endswith("-custom") and not item["draft"] and not item.get("prerelease"):
+                previous = version(tag.removesuffix("-custom"))
+                if tuple(map(int, previous.split("."))) > tuple(map(int, plan.version.split("."))):
+                    raise RuntimeError("已有更新的定制正式版，禁止回退")
             if item["tag_name"] == plan.tag:
-                if (item["target_commitish"] != plan.sha
-                        or not (item["body"] or "").startswith(plan.marker)):
+                commit = item["target_commitish"]
+                if (existing or not re.fullmatch("[0-9a-f]{40}", commit)
+                        or (item["draft"] and commit != plan.sha)
+                        or item.get("prerelease")
+                        or not (item["body"] or "").startswith(plan.marker(commit))):
                     raise RuntimeError("标签已被其他发布占用")
-                return item
+                existing = item
         if len(batch) < 100:
-            return None
+            return existing
         page += 1
 
 
@@ -284,13 +345,12 @@ def verify_remote(plan, item, expected=None):
 
 
 def preflight(plan, api):
-    tag = check_refs(plan, api)
     item = find_release(plan, api)
-    if item and not item["draft"]:
-        if not tag:
-            raise RuntimeError("已发布版本缺少对应标签")
+    published = item if item and not item["draft"] else None
+    check_refs(plan, api, published=published)
+    if published:
         verify_remote(plan, item)
-        print("本次提交已有完整 Release，跳过")
+        print("该上游版本已有完整 Release，跳过")
     return item
 
 
@@ -300,11 +360,11 @@ def publish(plan, folder, api, build_date):
     if item and not item["draft"]:
         return
     date = datetime.strptime(build_date, "%Y-%m-%d").date()
-    notes = f"""{plan.marker}
+    notes = f"""{plan.marker(plan.sha)}
 Windows x64 custom build for [{REPO}](https://github.com/{REPO}).
 
 - Version: {plan.version} · built {date} UTC
-- Fork master base: `{plan.base}`
+- Upstream release: [{plan.upstream_tag}](https://github.com/AprilNEA/OpenLogi/releases/tag/{plan.upstream_tag}) at `{plan.base}`
 - Custom commit: `{plan.sha}`
 - Minisign-signed MSI, ZIP and stable manifest. No Authenticode signature.
 - Verified MSI updates apply on the next launch. Portable ZIP updates are manual.
@@ -317,7 +377,7 @@ Windows x64 custom build for [{REPO}](https://github.com/{REPO}).
 ```text
 {sums(plan, hashes).decode()}```
 """
-    fields = {"name": f"OpenLogi Custom {plan.version} · Windows x64", "body": notes}
+    fields = {"name": f"OpenLogi v{plan.version} Custom", "body": notes}
     if not item:
         item = api.request("POST", "/releases", {
             **fields, "tag_name": plan.tag, "target_commitish": plan.sha, "draft": True,
@@ -353,6 +413,16 @@ def check_context(plan):
     expected = os.environ.get("EXPECTED_SHA")
     if expected and expected != plan.sha:
         raise RuntimeError("同步验证的提交与发布任务不一致，停止发布")
+    base = os.getenv("EXPECTED_UPSTREAM_SHA")
+    expected_version = os.getenv("EXPECTED_UPSTREAM_VERSION")
+    if base or expected_version or os.getenv("REPAIR_ONLY") == "true":
+        if not expected or base != plan.base or expected_version != plan.version:
+            raise RuntimeError("同步验证的版本或上游提交不一致，停止发布")
+    if os.getenv("PUBLISH_REQUESTED") == "true":
+        if os.getenv("GITHUB_EVENT_NAME") != "workflow_dispatch":
+            raise RuntimeError("普通推送不能发布")
+        if os.getenv("GITHUB_ACTOR") == "github-actions[bot]" and not (expected and base and expected_version):
+            raise RuntimeError("自动发布缺少同步验证记录")
     if (os.environ.get("GITHUB_ACTIONS") != "true"
             or os.environ.get("GITHUB_REPOSITORY") != REPO
             or os.environ.get("GITHUB_REF") != "refs/heads/custom"
@@ -360,12 +430,33 @@ def check_context(plan):
         raise RuntimeError("仅允许从指定 Fork 的 custom 提交执行")
 
 
+def prepare(plan, api, publishing):
+    # 仅验证时不受已发布的同版本影响，也不尝试修复线上清单。
+    item = preflight(plan, api) if publishing else None
+    build = not item or item["draft"]
+    if build and os.getenv("REPAIR_ONLY") == "true":
+        raise RuntimeError("修复清单时缺少已发布版本，禁止重新构建")
+    return {"publish": str(publishing).lower(), "build": str(build).lower(),
+            "repair": str(not build and not current_feed(item)).lower()}
+
+
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=["plan", "prepare", "checksum", "sign", "publish", "feed"])
+    parser.add_argument("action", choices=["plan", "prepare", "checksum", "sign", "publish", "feed", "confirm"])
     parser.add_argument("--folder", type=Path, default=Path("dist"))
     args = parser.parse_args()
-    plan = Plan.checkout()
+    publishing = os.environ.get("PUBLISH_REQUESTED") == "true"
+    public_action = args.action in ("publish", "feed", "confirm")
+    if public_action and not publishing:
+        raise RuntimeError("未请求正式发布")
+    if args.action == "publish" and os.getenv("REPAIR_ONLY") == "true":
+        raise RuntimeError("修复清单时不能重新发布")
+    # 打包和签名使用准备任务核对过的提交。发布和部署前重新查询正式标签。
+    expected_base = os.environ.get("BASE_SHA")
+    pinned = expected_base if args.action in ("plan", "checksum", "sign") else None
+    plan = Plan.checkout(pinned_base=pinned, publishing=publishing)
+    if public_action and expected_base != plan.base:
+        raise RuntimeError("构建与发布的上游正式标签不一致")
     if args.action == "checksum":
         write_checksums(plan, args.folder)
         verify_files(plan, args.folder, signed=False)
@@ -383,22 +474,20 @@ def main():
     check_context(plan)
     public_key()
     api = GitHub()
+    if args.action == "confirm":
+        confirm_feed(plan, api)
+        return
     if args.action == "feed":
         if Path("site").exists():
             raise RuntimeError("部署目录已存在，拒绝混入其他文件")
         feed(plan, api, Path("site"))
         return
     if args.action == "prepare":
-        item = preflight(plan, api)
-        build = not item or item["draft"]
-        outputs["build"] = str(build).lower()
-        outputs["repair"] = str(not build and not current_feed(item)).lower()
+        outputs.update(prepare(plan, api, publishing))
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as stream:
             for key, value in outputs.items():
                 print(f"{key}={value}", file=stream)
     else:
-        if os.environ.get("BASE_SHA") != plan.base:
-            raise RuntimeError("构建与发布的上游基础提交不一致")
         publish(plan, args.folder, api, os.environ["BUILD_DATE"])
 
 
