@@ -4,7 +4,9 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail, ensure};
-use gpui_updater::{Asset, DriverEvent, DriverEvents, Release, UpdateDriver, Version};
+use gpui_updater::{
+    Asset, DriverEvent, DriverEvents, ErrorKind, Release, UpdateDriver, UpdateError, Version,
+};
 use minisign_verify::{PublicKey, Signature};
 use openlogi_core::brand::RELEASES_URL;
 use openlogi_core::update_feed::UpdateChannel;
@@ -249,7 +251,10 @@ impl UpdateDriver for Driver {
                     Ok(event) => events.emit(event),
                     Err(error) => {
                         candidate = None;
-                        events.emit(DriverEvent::Failed(error.to_string()));
+                        events.emit(DriverEvent::Failed(UpdateError::new(
+                            ErrorKind::Other,
+                            error.to_string(),
+                        )));
                     }
                 }
             }
