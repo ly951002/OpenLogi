@@ -9,17 +9,17 @@ Windows 版已支持独立修饰键、左右位置识别和组合键录制。MX 
 - [第一阶段：Windows 模拟右 Alt 的对照测试](windows-right-alt-validation.zh-CN.md)
 - [第四阶段：MX Master 4 后退键启停 Typeless 的实测记录](windows-mouse-typeless-validation.zh-CN.md)
 
-首个定制版 [OpenLogi Custom 1.0.2221](https://github.com/ly951002/OpenLogi/releases/tag/custom-20261231-e2c69db3c6e6) 基于上游 `0.9.0`，已正式发布。用户已安装并确认鼠标映射可用。GitHub Actions 已开启，正式签名仍需人工批准，定时同步保持关闭。
+当前正式版为 [OpenLogi v0.9.1 Custom](https://github.com/ly951002/OpenLogi/releases/tag/v0.9.1-custom)。旧版 [OpenLogi Custom 1.0.2221](https://github.com/ly951002/OpenLogi/releases/tag/custom-20261231-e2c69db3c6e6) 基于上游 `0.9.0`，保留原标签和七个附件。旧版用户需按[一次性换版说明](windows-custom-automation.zh-CN.md#换版和实机验证)手动切换。正式签名仍需人工批准。
 
 | 阶段与原始记录 | 已验证 | 尚待验证 |
 |---|---|---|
-| [第五阶段：独立发布](windows-custom-release.zh-CN.md) | [GitHub 托管构建与发布](https://github.com/ly951002/OpenLogi/actions/runs/52901566259)、Windows x64 打包和七个附件公开下载 | 按上游正式版本编号并发布 |
+| [第五阶段：独立发布](windows-custom-release.zh-CN.md) | [历史版发布](https://github.com/ly951002/OpenLogi/actions/runs/52901566259)、[按上游正式版本编号发布](https://github.com/ly951002/OpenLogi/actions/runs/52922006897)、Windows x64 打包和七个附件公开下载 | 后续版本的持续验证 |
 | [第六阶段：自有更新源](windows-custom-updates.zh-CN.md) | 正式签名、Pages 部署、清单与签名匿名访问、客户端读取正式文件并验签 | 两个正式版本之间的 MSI 自动升级和重启后实机复测 |
-| [第七阶段：同步上游](windows-custom-sync.zh-CN.md) | 临时仓库合并、并发修改、冲突恢复和发布调度模拟，第十阶段已在本地合并上游正式版 | 远端定时触发、失败通知和自动发布 |
+| [第七阶段：同步上游](windows-custom-sync.zh-CN.md) | 临时仓库合并、并发修改、冲突恢复、发布调度模拟及[远端同版跳过](https://github.com/ly951002/OpenLogi/actions/runs/52926416007) | 定时触发、失败通知和下一版发布 |
 
-**本地 `custom` 已合入上游 `v0.9.1` 和更新器接口修复，合并提交为 `657dc115`。** 第八、九阶段已在本地实现和验证。[第十阶段验证记录](windows-custom-v0.9.1-validation.zh-CN.md)列出了隔离编译、打包、验签和本地合并核对结果。本版未执行鼠标和 Typeless 实机复测，未推送或发布。第十一至第十三阶段待实施，尚未接入云端 Codex。
+第八至十阶段已完成本地验证，详见[第十阶段记录](windows-custom-v0.9.1-validation.zh-CN.md)。Fork 的 `master` 已快进至上游 `v0.9.1` 的 `f040f8c8`。`custom` 先从 `9c05201f` 发布正式版，再快进至已审查的 `8f2af2cb`。[第十一至十三阶段记录](windows-custom-automation.zh-CN.md)列出了正式发布结果、同步开关和云端修复试验的启用条件。用户自行安装，新版本鼠标及 Typeless 实机复测待确认。
 
-第 3 至 5 节描述调整后的目标和验收标准，[第 6 节](#6-第八至第十三阶段实施计划)列出实施顺序。第五至第七阶段的文档保留当时的配置和验证记录。远端旧工作流仍会在推送到 `custom` 时请求发布，旧同步脚本仍跟踪上游 `master` 最新提交。切换前不要直接启用定时同步。
+第 3 至 5 节描述目标和验收标准，[第 6 节](#6-第八至第十三阶段实施计划)列出实施顺序。第五至第七阶段的文档保留当时的配置和验证记录。普通推送只构建，不请求签名或发布。北京时间每天 04:17 的同步和自动请求发布已开启，正式签名仍需人工审核。云端修复保持关闭，仅允许手动只验证试验。
 
 ## 1. 鼠标按键可以单独映射修饰键
 
@@ -247,7 +247,7 @@ Fork 保持默认分支为 `custom`，在该分支维护[定制同步工作流](
 
 #### 第九阶段操作说明
 
-下表适用于本地修改后的工作流。远端仍运行旧版，首次推送前需按本节第 2 项暂停旧发布入口。手动演练与每日定时任务共用同步工作流，不能为了演练直接开启远端定时任务。
+下表描述第九阶段工作流。第十一阶段已暂停旧发布入口并切换到新版。手动演练与每日定时任务共用同步工作流，不能为了演练直接开启远端定时任务。
 
 | 入口 | 行为 |
 |---|---|
