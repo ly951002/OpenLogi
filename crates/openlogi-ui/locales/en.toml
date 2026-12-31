@@ -608,6 +608,7 @@ agent_restarted_during_pairing = "The background service restarted. Try pairing 
 
 [updates]
 check_for_updates_dialog = "Check for Updates…"
+download_zip = "Download ZIP"
 download_install = "Download & Install"
 restart_to_update = "Restart to Update"
 checking_for_updates = "Checking for updates…"

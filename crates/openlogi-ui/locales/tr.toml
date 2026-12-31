@@ -608,6 +608,7 @@ agent_restarted_during_pairing = "Arka plan hizmeti yeniden başladı. Eşleşti
 
 [updates]
 check_for_updates_dialog = "Güncellemeleri Denetle…"
+download_zip = "ZIP indir"
 download_install = "İndir ve Kur"
 restart_to_update = "Güncellemek için Yeniden Başlat"
 checking_for_updates = "Güncellemeler denetleniyor…"

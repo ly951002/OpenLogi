@@ -1,5 +1,4 @@
-//! Opt-in update checks: one shared [`Updater`], run by Sparkle where the
-//! bundle embeds it and by the built-in engine everywhere else.
+//! 设置页、菜单和启动检查共用同一个更新器。Windows 使用签名的定制稳定版。
 //!
 //! [`install`] builds the entity at GPUI startup and publishes it as a
 //! [`SharedUpdater`] global. Settings → Updates, the app menu and the consent
@@ -11,11 +10,12 @@
 //!   builds. It reads its per-architecture appcast and EdDSA key from
 //!   `Info.plist`, installs on quit, and can replace an `/Applications` copy
 //!   the user cannot write to.
-//! - **The built-in engine** otherwise — Windows, Linux, an unbundled
+//! - Windows 使用定制驱动，签名清单和安装包均通过验证才保存，重启后再次验证。
+//! - **The built-in engine** otherwise — Linux, an unbundled
 //!   `cargo run`, a bundle without Sparkle, or one whose Sparkle fails to
 //!   load — on the minisign-verified static `latest.json` manifest.
 //!
-//! Neither backend polls. With [`AppSettings::check_for_updates`] on, exactly
+//! No backend polls. With [`AppSettings::check_for_updates`] on, exactly
 //! one check runs per launch and it opens no window; the result shows in
 //! Settings → Updates. With [`AppSettings::auto_install_updates`] also on, a
 //! found update downloads and stages in the background and applies on the
@@ -28,10 +28,7 @@
 //! Sparkle's update window, which carries the release notes and the install
 //! button.
 //!
-//! Both backends follow one [`UpdateChannel`], which [`install`] decides once
-//! per launch with [`UpdateChannel::followed`]: the engine reads that
-//! channel's manifest, and Sparkle also offers the appcast items tagged with
-//! it. A channel picked in Settings → Updates applies after a restart.
+//! Windows 忽略旧配置的 Beta 选项。其他平台仍在重启时读取所选通道。
 //!
 //! [`AppSettings::auto_install_updates`] is owned by the config; Sparkle's
 //! `automaticallyDownloadsUpdates` mirrors it. Sparkle's update window has a
@@ -39,18 +36,23 @@
 //! into the config instead of being overwritten at the next launch.
 
 use gpui::{App, AppContext as _, Context, Entity, Global, Subscription};
-use gpui_updater::{
-    EngineConfig, StaticManifestSource, UpdateStatus, Updater, Verification, Version,
-};
+#[cfg(not(target_os = "windows"))]
+use gpui_updater::{EngineConfig, StaticManifestSource, Verification, Version};
+use gpui_updater::{UpdateStatus, Updater};
+#[cfg(target_os = "windows")]
+mod windows;
 use gpui_updater_sparkle::{SparkleDriver, SparkleOptions, StagedUpdatePolicy};
 use openlogi_core::config::AppSettings;
 use openlogi_core::update_feed::UpdateChannel;
+#[cfg(target_os = "windows")]
+pub(crate) use windows::apply_pending;
 
 use crate::state::AppState;
 
-/// The update host, embedded at build time by the release workflow. A build
-/// without one reads the official host. So does a build with an empty one,
-/// which is what an unsigned CI build gets.
+// Windows 构建必须显式注入这个地址，不能继承官方更新源。
+#[cfg(target_os = "windows")]
+const UPDATE_BASE_URL: &str = "https://ly951002.github.io/OpenLogi";
+#[cfg(not(target_os = "windows"))]
 const UPDATE_BASE_URL: &str = match option_env!("OPENLOGI_UPDATE_BASE_URL") {
     Some(url) if !url.is_empty() => url,
     _ => "https://updates.openlogi.org",
@@ -74,6 +76,9 @@ pub(crate) fn channel_in_use(cx: &App) -> UpdateChannel {
 /// The channel `settings` make this build follow; without settings, the
 /// running version's channel.
 pub(crate) fn followed_channel(settings: Option<&AppSettings>) -> UpdateChannel {
+    if cfg!(target_os = "windows") {
+        return UpdateChannel::Stable;
+    }
     UpdateChannel::followed(
         settings.and_then(|settings| settings.update_channel),
         env!("CARGO_PKG_VERSION"),
@@ -116,21 +121,18 @@ struct UpdaterObserver(
 
 impl Global for UpdaterObserver {}
 
-/// Build an updater entity on the built-in engine, for this app's static
-/// update manifest and running version. The shared entity [`install`]
-/// publishes prefers Sparkle; this one is for a view opened without it.
-///
-/// The asset is matched by platform metadata and, under
-/// [`Verification::Strict`], verified against both the manifest's SHA-256 and
-/// a minisign signature made with [`MINISIGN_PUBLIC_KEY`]. Release builds
-/// embed that key and update normally. A build without it (local/dev) fails
-/// closed: `check` returns an error rather than installing an unverified
-/// artifact.
+/// 没有共享实例时也使用本平台的更新策略，缺少密钥时拒绝更新。
 pub fn new_entity(cx: &mut App) -> Entity<Updater> {
     let channel = channel_in_use(cx);
     cx.new(|cx| engine_updater(channel, cx))
 }
 
+#[cfg(target_os = "windows")]
+fn engine_updater(_: UpdateChannel, cx: &mut Context<Updater>) -> Updater {
+    Updater::with_driver(windows::Driver::default(), cx)
+}
+
+#[cfg(not(target_os = "windows"))]
 fn engine_updater(channel: UpdateChannel, cx: &mut Context<Updater>) -> Updater {
     let source = StaticManifestSource::new(channel.manifest_url(UPDATE_BASE_URL))
         .os(std::env::consts::OS)
@@ -156,6 +158,7 @@ fn minisign_public_key() -> Option<&'static str> {
         .filter(|key| !key.is_empty())
 }
 
+#[cfg(not(target_os = "windows"))]
 fn release_arch() -> &'static str {
     match std::env::consts::ARCH {
         "aarch64" => "arm64",
@@ -163,12 +166,10 @@ fn release_arch() -> &'static str {
     }
 }
 
+#[cfg(not(target_os = "windows"))]
 fn release_format() -> &'static str {
     match std::env::consts::OS {
         "macos" => "dmg",
-        // Matches the `format` field `xtask release latest-json` emits for the
-        // per-arch MSIs, which gpui-updater applies via its staged msiexec flow.
-        "windows" => "msi",
         _ => "tar.gz",
     }
 }
@@ -179,6 +180,9 @@ fn release_format() -> &'static str {
 /// Sparkle always offers the appcast's untagged items, the stable releases.
 /// Off the stable channel it also offers the items tagged with `channel`.
 fn load_sparkle(channel: UpdateChannel) -> Option<SparkleDriver> {
+    if cfg!(target_os = "windows") {
+        return None;
+    }
     // Settings → Updates offers "Restart to Update" itself, so Sparkle prompts
     // for nothing once an update is staged; it still installs on quit.
     let mut options = SparkleOptions::new().staged_updates(StagedUpdatePolicy::HostRelaunches);
@@ -213,17 +217,25 @@ pub fn install(cx: &mut App, settings: &AppSettings) {
     // Reads the setting live, so toggling it at runtime — or a later manual
     // check — is honoured. Inert until the app state is up.
     let observer = cx.observe(&updater, |updater, cx| {
-        let Some(auto_install) =
-            AppState::try_read(cx).map(|state| state.app_settings().auto_install_updates)
-        else {
+        let Some(settings) = AppState::try_read(cx).map(AppState::app_settings) else {
             return;
         };
-        if updater.read(cx).is_driver_backed() {
+        let auto_install = settings.auto_install_updates;
+        let current = updater.read(cx);
+        if !cfg!(target_os = "windows") && current.is_driver_backed() {
             adopt_sparkle_auto_install(&updater, auto_install, cx);
-        } else if auto_install && matches!(updater.read(cx).status(), UpdateStatus::Available(_)) {
-            // The engine found a newer version and the user opted into
-            // automatic install: download and stage it (applied on the next
-            // restart, never mid-session). Sparkle does this on its own.
+        } else if auto_install
+            && matches!(current.status(), UpdateStatus::Available(_))
+            && (!cfg!(target_os = "windows")
+                || (settings.check_for_updates && portable_url(current).is_none()))
+        {
+            #[cfg(target_os = "windows")]
+            updater.update(cx, |u, _| {
+                if let Some(driver) = u.driver_mut::<windows::Driver>() {
+                    driver.automatic_install();
+                }
+            });
+            #[cfg(not(target_os = "windows"))]
             updater.update(cx, Updater::download_and_install);
         }
     });
@@ -233,6 +245,19 @@ pub fn install(cx: &mut App, settings: &AppSettings) {
         start_background_check(&updater, settings.auto_install_updates, cx);
     }
     cx.set_global(SharedUpdater(updater));
+}
+
+/// 仅手动替换的 Windows 版本直接打开已验签清单中的 ZIP。
+pub(crate) fn portable_url(updater: &Updater) -> Option<&str> {
+    updater
+        .available()
+        .filter(|release| {
+            cfg!(target_os = "windows")
+                && std::path::Path::new(&release.asset.name)
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
+        })
+        .map(|release| release.asset.url.as_str())
 }
 
 /// The shared updater entity, if [`install`] has run.
@@ -349,6 +374,22 @@ mod tests {
     use crate::services::assets::AssetResolver;
     use crate::state::{ConfigPersistence, Sources};
 
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn custom_windows_never_follows_upstream_or_beta() {
+        let mut config = Config::ephemeral();
+        config.app_settings.update_channel = Some(UpdateChannel::Beta);
+        assert_eq!(
+            followed_channel(Some(&config.app_settings)),
+            UpdateChannel::Stable
+        );
+        assert_eq!(manifest_host().unwrap(), "ly951002.github.io");
+        assert_eq!(
+            openlogi_core::brand::RELEASES_URL,
+            "https://github.com/ly951002/OpenLogi/releases"
+        );
+    }
+
     #[test]
     fn manifest_host_excludes_credentials_paths_and_queries() {
         for (manifest_url, host) in [
@@ -392,13 +433,9 @@ mod tests {
         }
     }
 
-    /// A test binary is no `.app` bundle, so it exercises the path every
-    /// non-release build takes: no Sparkle, the engine, and settings that
-    /// still reach the config.
+    /// 未加载 Sparkle 时，两个开关仍然使用现有的应用设置。
     #[gpui::test]
-    fn without_an_embedded_sparkle_the_engine_runs_and_settings_still_commit(
-        cx: &mut TestAppContext,
-    ) {
+    fn without_sparkle_the_platform_updater_still_commits_settings(cx: &mut TestAppContext) {
         cx.update(|cx| {
             let (commands, _) = tokio::sync::mpsc::unbounded_channel();
             let state = cx.new(|_| {
@@ -414,7 +451,10 @@ mod tests {
             install(cx, &settings);
 
             let updater = shared(cx).unwrap();
-            assert!(!updater.read(cx).is_driver_backed());
+            assert_eq!(
+                updater.read(cx).is_driver_backed(),
+                cfg!(target_os = "windows")
+            );
             assert!(with_sparkle(&updater, cx, |_| ()).is_none());
 
             for enabled in [true, false] {
@@ -458,7 +498,14 @@ mod tests {
             AppState::apply(cx, |state| state.commit_update_channel(picked));
             let committed = AppState::try_read(cx).unwrap().app_settings().clone();
             assert_eq!(committed.update_channel, Some(picked));
-            assert_eq!(followed_channel(Some(&committed)), picked);
+            assert_eq!(
+                followed_channel(Some(&committed)),
+                if cfg!(target_os = "windows") {
+                    UpdateChannel::Stable
+                } else {
+                    picked
+                }
+            );
             assert_eq!(channel_in_use(cx), launched);
             assert_eq!(
                 crate::services::diagnostics::collect(cx).app.update_channel,

@@ -608,6 +608,7 @@ agent_restarted_during_pairing = "Фонавая служба перазапуш
 
 [updates]
 check_for_updates_dialog = "Праверыць наяўнасць абнаўленняў…"
+download_zip = "Спампаваць ZIP"
 download_install = "Спампаваць і ўсталяваць"
 restart_to_update = "Перазапусціць для абнаўлення"
 checking_for_updates = "Праверка абнаўленняў…"

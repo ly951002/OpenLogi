@@ -169,7 +169,9 @@ pub fn check_for_updates(cx: &mut App) {
     if let Some(updater) = &updater {
         updater.update(cx, gpui_updater::Updater::check);
     }
-    if !updater.is_some_and(|updater| updater.read(cx).is_driver_backed()) {
+    if cfg!(target_os = "windows")
+        || !updater.is_some_and(|updater| updater.read(cx).is_driver_backed())
+    {
         crate::windows::settings::open_at(crate::windows::settings::SettingsPage::Updates, cx);
     }
 }

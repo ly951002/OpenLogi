@@ -608,6 +608,7 @@ agent_restarted_during_pairing = "Der Hintergrunddienst wurde neu gestartet – 
 
 [updates]
 check_for_updates_dialog = "Nach Updates suchen…"
+download_zip = "ZIP herunterladen"
 download_install = "Herunterladen und installieren"
 restart_to_update = "Zum Aktualisieren neu starten"
 checking_for_updates = "Suche nach Updates…"

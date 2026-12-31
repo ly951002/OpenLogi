@@ -608,6 +608,7 @@ agent_restarted_during_pairing = "Le service d’arrière-plan a redémarré. R�
 
 [updates]
 check_for_updates_dialog = "Rechercher des mises à jour…"
+download_zip = "Télécharger le ZIP"
 download_install = "Télécharger et installer"
 restart_to_update = "Redémarrer pour mettre à jour"
 checking_for_updates = "Recherche de mises à jour…"

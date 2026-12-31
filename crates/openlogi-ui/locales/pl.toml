@@ -608,6 +608,7 @@ agent_restarted_during_pairing = "Usługa działająca w tle została uruchomion
 
 [updates]
 check_for_updates_dialog = "Sprawdź dostępność aktualizacji…"
+download_zip = "Pobierz ZIP"
 download_install = "Pobierz i zainstaluj"
 restart_to_update = "Uruchom ponownie, aby zaktualizować"
 checking_for_updates = "Sprawdzanie aktualizacji…"

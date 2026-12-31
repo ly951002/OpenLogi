@@ -192,6 +192,8 @@ pub(super) enum Attention {
     /// user's OS-hook key bindings do not fire. Carries the name of the app
     /// macOS attributes it to, when it names one.
     SecureInput(Option<SharedString>),
+    /// 主窗口内提示可用的更新，不打开新窗口或抢占焦点。
+    Update(SharedString),
 }
 
 impl Attention {
@@ -220,6 +222,23 @@ impl Attention {
     }
 }
 
+pub(super) fn update_notice(cx: &App) -> Option<Attention> {
+    use gpui_updater::UpdateStatus;
+    if !cfg!(target_os = "windows") {
+        return None;
+    }
+    let updater = crate::platform::updater::shared(cx)?;
+    match updater.read(cx).status() {
+        UpdateStatus::Available(v) => Some(Attention::Update(
+            tr!("updates.update_version_available", version => v),
+        )),
+        UpdateStatus::Staged(v) => Some(Attention::Update(
+            tr!("updates.update_version_ready", version => v),
+        )),
+        _ => None,
+    }
+}
+
 /// Contextual attention bar. Normal operation has no footer; this row appears
 /// only while an [`Attention`] applies. The reconnecting spinner animates for
 /// as long as it shows, which is bounded: the IPC client either reconnects or
@@ -235,6 +254,17 @@ pub(super) fn attention_footer(attention: Attention, cx: &App) -> impl IntoEleme
         .border_t_1()
         .border_color(pal.border)
         .child(match attention {
+            Attention::Update(message) => Button::new("open-update-settings")
+                .ghost()
+                .small()
+                .label(message)
+                .on_click(|_, _, cx| {
+                    crate::windows::settings::open_at(
+                        crate::windows::settings::SettingsPage::Updates,
+                        cx,
+                    );
+                })
+                .into_any_element(),
             Attention::Reconnecting => reconnecting_status(pal).into_any_element(),
             Attention::Accessibility => accessibility_status(pal).into_any_element(),
             Attention::SecureInput(app) => secure_input_status(app, pal).into_any_element(),

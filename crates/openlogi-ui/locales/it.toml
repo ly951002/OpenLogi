@@ -608,6 +608,7 @@ agent_restarted_during_pairing = "Il servizio in background è stato riavviato. 
 
 [updates]
 check_for_updates_dialog = "Controlla aggiornamenti…"
+download_zip = "Scarica ZIP"
 download_install = "Scarica e installa"
 restart_to_update = "Riavvia per aggiornare"
 checking_for_updates = "Controllo aggiornamenti…"

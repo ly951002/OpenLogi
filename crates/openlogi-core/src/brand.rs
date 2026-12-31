@@ -21,7 +21,11 @@ use crate::device_order::PhysicalDeviceKey;
 pub const REPO_URL: &str = "https://github.com/AprilNEA/OpenLogi";
 /// The README, used as the in-app "Help" link.
 pub const HELP_URL: &str = "https://github.com/AprilNEA/OpenLogi#readme";
-/// The "latest release" page.
+/// Windows 定制版的下载和发行说明。
+#[cfg(target_os = "windows")]
+pub const RELEASES_URL: &str = "https://github.com/ly951002/OpenLogi/releases";
+/// 其他平台沿用上游的发行页面。
+#[cfg(not(target_os = "windows"))]
 pub const RELEASES_URL: &str = "https://github.com/AprilNEA/OpenLogi/releases/latest";
 
 /// The application identifier: the Wayland xdg-toplevel `app_id` (and X11

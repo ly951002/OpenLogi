@@ -95,6 +95,14 @@ fn main() -> Result<()> {
         }
     };
 
+    // 取得单实例锁后再处理已验证的更新，避免打断正在使用的实例。
+    #[cfg(target_os = "windows")]
+    match platform::updater::apply_pending(&initial_config.app_settings) {
+        Ok(true) => return Ok(()),
+        Ok(false) => {}
+        Err(error) => warn!(%error, "无法应用更新，继续启动当前版本"),
+    }
+
     // Resolve the UI locale before any menu or window is built so the first
     // frame already renders in the right language.
     i18n::apply(&initial_config.app_settings);

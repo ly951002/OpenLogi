@@ -257,6 +257,7 @@ pub struct AppView {
     app_catalog: Entity<AppCatalogPicker>,
     /// Redraw the profile picker after discovery, filtering, or expansion changes.
     _app_catalog_obs: Subscription,
+    _update_obs: Option<Subscription>,
     appearance_obs: Option<Subscription>,
     /// Invalidates the root only for semantic state changes its current route
     /// reads; feature entities subscribe to their own events directly.
@@ -375,6 +376,9 @@ impl AppView {
             profile_icons,
             app_catalog,
             _app_catalog_obs: app_catalog_obs,
+            _update_obs: crate::platform::updater::shared(cx)
+                .filter(|_| cfg!(target_os = "windows"))
+                .map(|updater| cx.observe(&updater, |_, _, cx| cx.notify())),
             appearance_obs: None,
             state_obs,
             removal_obs,
@@ -827,6 +831,7 @@ impl AppView {
             Some(status::Attention::Reconnecting)
         } else {
             status::Attention::for_status(&status, has_key_bindings)
+                .or_else(|| status::update_notice(cx))
         };
         root.child(header_el)
             .child(content_el)

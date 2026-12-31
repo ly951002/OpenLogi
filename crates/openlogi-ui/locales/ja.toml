@@ -608,6 +608,7 @@ agent_restarted_during_pairing = "バックグラウンドサービスが再起�
 
 [updates]
 check_for_updates_dialog = "アップデートを確認…"
+download_zip = "ZIP をダウンロード"
 download_install = "ダウンロードしてインストール"
 restart_to_update = "再起動してアップデート"
 checking_for_updates = "アップデートを確認中…"

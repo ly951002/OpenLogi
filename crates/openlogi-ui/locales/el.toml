@@ -608,6 +608,7 @@ agent_restarted_during_pairing = "Η υπηρεσία παρασκηνίου ε�
 
 [updates]
 check_for_updates_dialog = "Έλεγχος για ενημερώσεις…"
+download_zip = "Λήψη ZIP"
 download_install = "Λήψη και εγκατάσταση"
 restart_to_update = "Επανεκκίνηση για ενημέρωση"
 checking_for_updates = "Έλεγχος για ενημερώσεις…"
