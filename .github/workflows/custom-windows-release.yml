@@ -6,9 +6,14 @@ on:
   workflow_dispatch:
     inputs:
       expected_sha:
-        description: Exact commit verified by the sync workflow (optional for manual runs)
+        description: Expected custom commit (optional for manual runs)
         type: string
         required: false
+      verify_signing:
+        description: Sign and verify without publishing, even if publish is selected
+        type: boolean
+        required: false
+        default: false
       publish:
         description: Publish the verified Windows build to this fork
         type: boolean
@@ -34,6 +39,8 @@ jobs:
     if: github.repository == 'ly951002/OpenLogi' && github.ref == 'refs/heads/custom'
     runs-on: ubuntu-latest
     outputs:
+      # 手动验证签名时，即使同时勾选发布，也不上传签名文件、不发布或部署。
+      publish: ${{ github.event_name == 'push' || (inputs.publish && !inputs.verify_signing) }}
       build: ${{ steps.plan.outputs.build }}
       repair: ${{ steps.plan.outputs.repair }}
       version: ${{ steps.plan.outputs.version }}
@@ -119,7 +126,7 @@ jobs:
 
   sign:
     needs: [prepare, build]
-    if: github.event_name == 'push' || inputs.publish
+    if: needs.prepare.outputs.publish == 'true' || inputs.verify_signing
     runs-on: ubuntu-latest
     environment: custom-signing
     outputs:
@@ -137,12 +144,13 @@ jobs:
           path: dist
       - name: Install Minisign
         run: sudo apt-get update && sudo apt-get install -y minisign
-      - name: Sign packages and manifest
+      - name: Sign and verify MSI, ZIP and update manifest
         env:
           OPENLOGI_UPDATE_MINISIGN_SECRET_KEY: ${{ secrets.CUSTOM_MINISIGN_SECRET_KEY }}
         run: python3 .github/scripts/custom-release/release.py sign
       - uses: actions/upload-artifact@v7
         id: signed
+        if: needs.prepare.outputs.publish == 'true'
         with:
           name: signed-${{ needs.prepare.outputs.stem }}-${{ github.run_attempt }}
           path: dist/
@@ -152,7 +160,7 @@ jobs:
 
   publish:
     needs: [prepare, build, sign]
-    if: github.event_name == 'push' || inputs.publish
+    if: needs.prepare.outputs.publish == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -183,7 +191,7 @@ jobs:
       artifact: ${{ steps.feed.outputs.name }}
     if: >-
       !cancelled() && needs.prepare.result == 'success' &&
-      (github.event_name == 'push' || inputs.publish) &&
+      needs.prepare.outputs.publish == 'true' &&
       (needs.publish.result == 'success' || needs.prepare.outputs.repair == 'true')
     runs-on: ubuntu-latest
     steps:

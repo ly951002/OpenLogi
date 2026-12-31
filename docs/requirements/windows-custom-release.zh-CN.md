@@ -15,7 +15,7 @@ MSI 沿用上游的安装位置和升级标识，安装时可能替换已安装�
 ## 触发条件
 
 - GitHub Actions、签名和 Pages 配置就绪后，推送到 `custom` 会触发构建和公开发布。推送到 `master`、标签和拉取请求均不触发本工作流。
-- 在 Actions 中手动运行时选择 `custom`。默认只构建，可在本次运行的附件中下载文件。明确勾选 `publish` 才会发布。GitHub 的[手动触发规则](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflow_dispatch)要求工作流存在于默认分支。如果默认分支仍为 `master` 且不含此文件，手动入口暂不可用。推送触发不依赖这个入口。
+- 在 Actions 中手动运行时选择 `custom`。默认只构建，可在本次运行的附件中下载文件。勾选 `verify_signing` 可[验证正式签名](windows-custom-updates.zh-CN.md#发布顺序与失败恢复)，即使同时勾选 `publish` 也不会发布。只有单独勾选 `publish` 才会发布。GitHub 的[手动触发规则](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflow_dispatch)要求工作流存在于默认分支。如果默认分支仍为 `master` 且不含此文件，手动入口暂不可用。推送触发不依赖这个入口。
 - 仓库必须允许使用工作流中的 Actions，并允许发布任务使用 `contents: write`。Pages 部署任务单独取得 `pages: write` 和 `id-token: write`，其他任务只读仓库内容。无需配置个人访问令牌，不使用上游发布环境或签名密钥。
 - 同一时间只执行一次定制发布。构建前和公开草稿前均核对远端 `custom` 与本次提交。分支推进后旧任务停止发布，由新提交重新构建。[同步任务](windows-custom-sync.zh-CN.md)使用 GitHub 内置令牌快进分支后，显式请求发布并传入已验证的提交号。
 
