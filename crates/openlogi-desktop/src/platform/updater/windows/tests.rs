@@ -15,11 +15,15 @@ fn sign(pair: &KeyPair, bytes: &[u8]) -> String {
 }
 
 fn fixture() -> (Trust, KeyPair, Value) {
+    version_fixture("0.9.1", "0.9.2")
+}
+
+fn version_fixture(current: &str, version: &str) -> (Trust, KeyPair, Value) {
     let pair = KeyPair::generate_unencrypted_keypair().unwrap();
-    let trust = Trust::new(Some(UPDATE_BASE_URL), Some(&pair.pk.to_base64()), "1.0.11").unwrap();
-    let tag = "custom-20261231-001122334455";
+    let trust = Trust::new(Some(UPDATE_BASE_URL), Some(&pair.pk.to_base64()), current).unwrap();
+    let tag = format!("v{version}-custom");
     let assets = ["msi", "zip"].map(|format| {
-        let name = format!("OpenLogi-{tag}-windows-x86_64.{format}");
+        let name = format!("OpenLogi-{version}-custom-x64.{format}");
         json!({"os":"windows", "arch":"x86_64", "format":format, "name":name,
             "url":format!("{RELEASES_URL}/download/{tag}/{name}"),
             "sha256":format!("{:x}",Sha256::digest(BYTES)), "size": BYTES.len(),
@@ -29,7 +33,7 @@ fn fixture() -> (Trust, KeyPair, Value) {
         trust,
         pair,
         json!({"schema_version":1, "channel":"stable", "tag":tag,
-        "version":"1.0.12", "release_url":format!("{RELEASES_URL}/tag/{tag}"), "assets":assets}),
+        "version":version, "release_url":format!("{RELEASES_URL}/tag/{tag}"), "assets":assets}),
     )
 }
 
@@ -91,7 +95,7 @@ fn only_the_custom_stable_urls_are_requested_even_when_offline() {
         .unwrap()
         .unwrap();
     assert_eq!(seen, urls);
-    assert_eq!(result.version.to_string(), "1.0.12");
+    assert_eq!(result.version.to_string(), "0.9.2");
     seen.clear();
     let offline = trust.check(MSI, |url| {
         seen.push(url.to_owned());
@@ -102,8 +106,46 @@ fn only_the_custom_stable_urls_are_requested_even_when_offline() {
 }
 
 #[test]
+fn upstream_versions_compare_numerically_for_both_packages() {
+    for (current, version, newer) in [
+        ("0.9.1", "0.9.2", true),
+        ("0.9.9", "0.10.0", true),
+        ("0.10.0", "1.0.0", true),
+        ("1.99.0", "2.0.0", true),
+        ("2.0.0", "255.255.65535", true),
+        ("0.9.1", "0.9.1", false),
+        ("0.10.0", "0.9.9", false),
+        ("1.0.2221", "0.9.1", false),
+    ] {
+        let (trust, pair, data) = version_fixture(current, version);
+        for source in [MSI, ZIP] {
+            let update = trust.select(signed(&pair, &data), source).unwrap();
+            assert_eq!(update.is_some(), newer, "{current} / {version}");
+        }
+    }
+}
+
+#[test]
+fn rejects_non_stable_or_out_of_range_versions_even_with_matching_names() {
+    for version in [
+        "0.9.2-beta.1",
+        "0.9.2+local",
+        "0.09.2",
+        "256.0.0",
+        "0.256.0",
+        "0.9.65536",
+    ] {
+        let (trust, pair, data) = version_fixture("0.9.1", version);
+        assert!(
+            trust.select(signed(&pair, &data), MSI).is_err(),
+            "{version}"
+        );
+    }
+}
+
+#[test]
 fn only_signed_newer_custom_windows_builds_are_eligible() {
-    let (trust, pair, mut data) = fixture();
+    let (trust, pair, data) = fixture();
     let mut bad = signed(&pair, &data);
     bad.json.push(b' ');
     assert!(trust.select(bad, MSI).is_err(), "被修改的清单");
@@ -115,6 +157,10 @@ fn only_signed_newer_custom_windows_builds_are_eligible() {
             "https://github.com/AprilNEA/OpenLogi/releases/download/other/a.msi",
         ),
         ("/assets/0/name", "../app.msi"),
+        (
+            "/release_url",
+            "https://github.com/AprilNEA/OpenLogi/releases/tag/v0.9.2-custom",
+        ),
         ("/channel", "beta"),
         ("/version", "1.0.12-beta.1"),
         ("/version", "1.0.65536"),
@@ -127,9 +173,13 @@ fn only_signed_newer_custom_windows_builds_are_eligible() {
             "{path}"
         );
     }
-    for version in ["1.0.10", "1.0.11"] {
-        data["version"] = json!(version);
-        assert!(trust.select(signed(&pair, &data), MSI).unwrap().is_none());
+    for tag in ["v0.9.2", "v0.9.3-custom", "custom-20261231-001122334455"] {
+        let mut wrong = data.clone();
+        wrong["tag"] = json!(tag);
+        wrong["release_url"] = json!(format!("{RELEASES_URL}/tag/{tag}"));
+        let name = wrong["assets"][0]["name"].as_str().unwrap();
+        wrong["assets"][0]["url"] = json!(format!("{RELEASES_URL}/download/{tag}/{name}"));
+        assert!(trust.select(signed(&pair, &wrong), MSI).is_err(), "{tag}");
     }
 }
 
@@ -182,7 +232,7 @@ fn both_checks_are_required_and_repeated_after_restart() {
             .unwrap()
             .is_none()
     );
-    let next = Trust::new(Some(UPDATE_BASE_URL), Some(&pair.pk.to_base64()), "1.0.12").unwrap();
+    let next = Trust::new(Some(UPDATE_BASE_URL), Some(&pair.pk.to_base64()), "0.9.2").unwrap();
     assert!(
         pending::ready(&dir, &next, &settings, MSI)
             .unwrap()

@@ -390,13 +390,13 @@ mod tests {
         use crate::platform::updater::SharedUpdater;
         use gpui_updater::{Asset, DriverEvent, DriverEvents, Release, UpdateDriver, Version};
 
-        const DOWNLOAD: &str = "https://github.com/ly951002/OpenLogi/releases/download/custom-20261231-001122334455/OpenLogi-custom-20261231-001122334455-windows-x86_64.zip";
+        const DOWNLOAD: &str = "https://github.com/ly951002/OpenLogi/releases/download/v0.9.1-custom/OpenLogi-0.9.1-custom-x64.zip";
         struct Portable;
         impl UpdateDriver for Portable {
             fn start(&mut self, events: DriverEvents) {
                 events.emit(DriverEvent::Found(Release::new(
-                    Version::new(1, 0, 42),
-                    Asset::new("test.zip", DOWNLOAD, 100),
+                    Version::new(0, 9, 1),
+                    Asset::new("OpenLogi-0.9.1-custom-x64.zip", DOWNLOAD, 100),
                 )));
             }
             fn check(&mut self) {

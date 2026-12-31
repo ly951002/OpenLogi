@@ -103,7 +103,7 @@ impl Trust {
                 && manifest.channel == UpdateChannel::Stable
                 && version.pre.is_empty()
                 && version.build.is_empty()
-                && version.major == 1
+                && u8::try_from(version.major).is_ok()
                 && u8::try_from(version.minor).is_ok()
                 && u16::try_from(version.patch).is_ok(),
             "清单通道或版本无效"
@@ -111,15 +111,9 @@ impl Trust {
         if version <= self.current {
             return Ok(None);
         }
-        let tag = manifest.tag;
+        let tag = format!("v{version}-custom");
         ensure!(
-            tag.strip_prefix("custom-")
-                .and_then(|s| s.split_once('-'))
-                .is_some_and(|(date, sha)| date.len() == 8
-                    && date.bytes().all(|c| c.is_ascii_digit())
-                    && sha.len() == 12
-                    && sha.bytes().all(|c| c.is_ascii_hexdigit()))
-                && manifest.release_url == format!("{RELEASES_URL}/tag/{tag}"),
+            manifest.tag == tag && manifest.release_url == format!("{RELEASES_URL}/tag/{tag}"),
             "发行来源不符"
         );
         let format = if source == InstallationSource::WindowsMsi {
@@ -134,7 +128,7 @@ impl Trust {
                 && a.format == format
         });
         let package = matches.next().context("没有匹配的 Windows 更新包")?;
-        let name = format!("OpenLogi-{tag}-windows-x86_64.{format}");
+        let name = format!("OpenLogi-{version}-custom-x64.{format}");
         ensure!(
             matches.next().is_none()
                 && package.name == name
