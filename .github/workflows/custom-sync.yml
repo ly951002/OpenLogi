@@ -6,6 +6,10 @@ on:
     - cron: '17 20 * * *'
   workflow_dispatch:
     inputs:
+      try_repair:
+        description: Try up to two bounded Codex repairs in verification mode only
+        type: boolean
+        default: false
       verify_only:
         description: Verify and package without updating branches or publishing
         type: boolean
@@ -35,6 +39,7 @@ permissions:
 
 env:
   VERIFY_ONLY: ${{ inputs.verify_only }}
+  TRY_REPAIR: ${{ inputs.verify_only && inputs.try_repair && vars.CUSTOM_CODEX_PREVIEW == 'true' }}
 
 jobs:
   tests:
@@ -48,7 +53,15 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
       - name: Test merges in disposable local repositories
-        run: python3 .github/scripts/custom-release/test_sync.py
+        env:
+          REQUESTED: ${{ inputs.try_repair }}
+        run: |
+          if [[ "$REQUESTED" == true && "$TRY_REPAIR" != true ]]; then
+            echo "::error::Codex requires verification mode and an enabled preview"
+            exit 1
+          fi
+          python3 .github/scripts/custom-release/test_sync.py
+          python3 .github/scripts/custom-release/test_repair.py
 
   plan:
     needs: tests
@@ -56,6 +69,8 @@ jobs:
     permissions:
       contents: write
     outputs:
+      master: ${{ steps.plan.outputs.master }}
+      conflict: ${{ steps.plan.outputs.conflict }}
       upstream: ${{ steps.plan.outputs.upstream }}
       tag: ${{ steps.plan.outputs.tag }}
       version: ${{ steps.plan.outputs.version }}
@@ -101,76 +116,52 @@ jobs:
 
   validate:
     needs: plan
-    if: needs.plan.outputs.validate == 'true'
-    strategy:
-      fail-fast: false
-      matrix:
-        runner: [ubuntu-latest, windows-2022]
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 120
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ github.sha }}
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: actions/download-artifact@v8
-        with:
-          artifact-ids: ${{ needs.plan.outputs.bundle }}
-          merge-multiple: true
-          path: ${{ runner.temp }}
-      - name: Check out the exact candidate without write credentials
-        env:
-          UPSTREAM_SHA: ${{ needs.plan.outputs.upstream }}
-          UPSTREAM_TAG: ${{ needs.plan.outputs.tag }}
-          CANDIDATE: ${{ needs.plan.outputs.candidate }}
-        run: python .github/scripts/custom-release/sync_upstream.py checkout
-      - uses: crate-ci/typos@8a48f81b6c64dcfea44b3633223084c4be58ac5f
-        if: runner.os == 'Linux'
-        with:
-          config: .config/typos.toml
-      - uses: ast-grep/action@370e627637505696e4365db4a149af9f2311afe8
-        if: runner.os == 'Linux'
-        with:
-          version: 0.45.1
-      - name: Check workflows and test signing with disposable keys
-        if: runner.os == 'Linux'
-        run: |
-          ast-grep scan .github
-          sudo apt-get update && sudo apt-get install -y minisign
-          python3 .github/scripts/custom-release/test_release.py
-          python3 .github/scripts/custom-release/test_sync.py
-      - uses: dtolnay/rust-toolchain@stable
-        if: runner.os == 'Windows'
-        with:
-          targets: x86_64-pc-windows-msvc
-          components: rustfmt, clippy
-      - name: Verify Windows workspace and build application binaries
-        if: runner.os == 'Windows'
-        shell: pwsh
-        env:
-          BASE_SHA: ${{ needs.plan.outputs.upstream }}
-          EXPECTED_VERSION: ${{ needs.plan.outputs.version }}
-          OPENLOGI_UPDATE_BASE_URL: ${{ vars.CUSTOM_PAGES_BASE_URL }}
-          OPENLOGI_UPDATE_MINISIGN_PUBLIC_KEY: ${{ vars.CUSTOM_MINISIGN_PUBLIC_KEY }}
-        run: |
-          ./.github/scripts/custom-release/verify.ps1
-          if ($env:VERIFY_ONLY -eq 'true') {
-            ./.github/scripts/custom-release/build.ps1
-            Get-Content dist/SHA256SUMS.txt >> $env:GITHUB_STEP_SUMMARY
-          } else {
-            cargo build --locked -p openlogi-desktop -p openlogi-overlay -p openlogi-agent -p openlogi
-            if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          }
-          "Windows automated checks only. Hardware and Typeless not tested." >> $env:GITHUB_STEP_SUMMARY
-      - uses: actions/upload-artifact@v7
-        if: runner.os == 'Windows' && inputs.verify_only
-        with:
-          name: preview-${{ needs.plan.outputs.tag }}-${{ needs.plan.outputs.candidate }}-${{ github.run_attempt }}
-          path: dist/
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 14
+    if: needs.plan.outputs.validate == 'true' && !needs.plan.outputs.conflict
+    uses: ./.github/workflows/custom-validate.yml
+    with:
+      upstream: ${{ needs.plan.outputs.upstream }}
+      tag: ${{ needs.plan.outputs.tag }}
+      candidate: ${{ needs.plan.outputs.candidate }}
+      bundle: ${{ needs.plan.outputs.bundle }}
+      verify_only: ${{ inputs.verify_only == true }}
+      trial: ${{ inputs.try_repair == true && vars.CUSTOM_CODEX_PREVIEW == 'true' }}
+
+  first:
+    needs: [plan, validate]
+    if: >-
+      !cancelled() && needs.plan.result == 'success' && inputs.verify_only && inputs.try_repair &&
+      vars.CUSTOM_CODEX_PREVIEW == 'true' && (needs.plan.outputs.conflict ||
+      (needs.validate.result == 'success' && needs.validate.outputs.diagnostic))
+    permissions:
+      contents: read
+      statuses: write
+    uses: ./.github/workflows/custom-repair.yml
+    with:
+      attempt: 1
+      master: ${{ needs.plan.outputs.master }}
+      upstream: ${{ needs.plan.outputs.upstream }}
+      tag: ${{ needs.plan.outputs.tag }}
+      candidate: ${{ needs.plan.outputs.candidate }}
+      bundle: ${{ needs.plan.outputs.bundle }}
+      diagnostic: ${{ needs.plan.outputs.conflict || needs.validate.outputs.diagnostic }}
+
+  second:
+    needs: [plan, first]
+    if: >-
+      !cancelled() && inputs.verify_only && inputs.try_repair && vars.CUSTOM_CODEX_PREVIEW == 'true' &&
+      needs.first.result == 'success' && needs.first.outputs.diagnostic
+    permissions:
+      contents: read
+      statuses: write
+    uses: ./.github/workflows/custom-repair.yml
+    with:
+      attempt: 2
+      master: ${{ needs.plan.outputs.master }}
+      upstream: ${{ needs.plan.outputs.upstream }}
+      tag: ${{ needs.plan.outputs.tag }}
+      candidate: ${{ needs.first.outputs.candidate }}
+      bundle: ${{ needs.first.outputs.bundle }}
+      diagnostic: ${{ needs.first.outputs.diagnostic }}
 
   promote:
     needs: [plan, validate]
@@ -228,7 +219,7 @@ jobs:
         run: python3 .github/scripts/custom-release/sync_upstream.py next
 
   notify:
-    needs: [tests, plan, validate, promote, follow-up]
+    needs: [tests, plan, validate, first, second, promote, follow-up]
     if: failure() && github.repository == 'ly951002/OpenLogi' && github.ref == 'refs/heads/custom'
     permissions:
       issues: write

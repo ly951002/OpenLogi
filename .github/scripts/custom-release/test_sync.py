@@ -74,7 +74,7 @@ class SyncTest(unittest.TestCase):
     def commit(self, path, text):
         path = Path(path)
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf-8")
+        path.write_text(text, encoding="utf-8", newline="\n")
         git("add", "--", path)
         git("commit", "-qm", "test: " + str(path))
         return git("rev-parse", "HEAD")
@@ -102,6 +102,7 @@ class SyncTest(unittest.TestCase):
         output.write_text("", encoding="utf-8")
         env = {
             **os.environ, "RETRIED": "", "RESOLUTION": "", "VERIFY_ONLY": "false", "AUTO_PUBLISH": "true",
+            "TRY_REPAIR": "false",
             "UPSTREAM_TAG": self.tag, "UPSTREAM_SHA": self.published, "REVIEWED_SHA": "", "TARGET_TAG": "",
             "GITHUB_ACTIONS": "true", "GITHUB_REPOSITORY": "ly951002/OpenLogi",
             "GITHUB_REF": "refs/heads/custom", "GITHUB_SHA": self.custom,
@@ -316,6 +317,43 @@ class SyncTest(unittest.TestCase):
         sync.import_candidate(result, self.bundle)
         sync.promote(result)
         self.assertEqual(self.tip(), resolution)
+
+    def test_trial_conflict_bundle_preserves_both_histories_without_changing_fork(self):
+        import repair
+        git("switch", "-q", "master")
+        self.base = self.commit(repair.RECORDER, "fn key() {\n    alt()\n}\n")
+        self.send(self.fork, "master")
+        git("switch", "-qc", "trial")
+        self.custom = self.commit(repair.RECORDER, "fn key() {\n    right_alt()\n}\n")
+        git("merge", "--no-edit", "custom")
+        self.custom = git("rev-parse", "HEAD")
+        self.send(self.fork, "custom")
+        upstream = self.upstream_change(repair.RECORDER, "fn key() {\n    release(alt())\n}\n")
+        git("switch", "-q", "trial")
+        before = git("--git-dir", self.fork, "show-ref")
+        with self.assertRaisesRegex(RuntimeError, "只验证"):
+            self.run_step("plan", TRY_REPAIR="true")
+        result = self.run_step("plan", GITHUB_EVENT_NAME="workflow_dispatch", VERIFY_ONLY="true", TRY_REPAIR="true")
+        self.assertEqual(result["conflict"], "conflict:" + repair.RECORDER)
+        snapshot = sync.Snapshot(self.custom, upstream, result["candidate"], self.tag)
+        git("clone", "-q", "--no-local", self.fork, "../inspect")
+        with contextlib.chdir("../inspect"), patch("os.environ", {
+                **os.environ,
+                "DIAGNOSTIC": result["conflict"], "MASTER_SHA": self.base, "ATTEMPT": "1",
+                "GITHUB_OUTPUT": str(self.bundle.parent / "repair.out")}):
+            git("switch", "-q", "--detach", self.custom)
+            path, source, reason = repair.candidate(snapshot, self.bundle.parent)
+            self.assertIn("right_alt", repair.make_prompt(path, source, reason, ""))
+            old = "\n".join(source.splitlines()[1:-1])
+            repair.save_patch(snapshot, self.bundle.parent, path, source, reason,
+                              dict(before=old, after="    release(right_alt())", cause="conflict", retest="both"))
+        repaired = (self.bundle.parent / "repair.out").read_text().strip().split("=")[1]
+        git("clone", "-q", "--no-local", self.fork, "../verify")
+        with contextlib.chdir("../verify"):
+            git("switch", "-q", "--detach", self.custom)
+            sync.import_candidate(sync.Snapshot(self.custom, upstream, repaired, self.tag), self.bundle)
+            self.assertIn("release(right_alt())", git("show", repaired + ":" + repair.RECORDER))
+        self.assertEqual(git("--git-dir", self.fork, "show-ref"), before)
 
     def test_manual_branch_must_contain_both_tips(self):
         self.upstream_change()

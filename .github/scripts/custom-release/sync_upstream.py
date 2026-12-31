@@ -47,8 +47,8 @@ def check_context():
         raise RuntimeError("只允许从指定 Fork 的 custom 同步工作流执行")
 
 
-def git(*args, data=None, allowed=(0,)):
-    result = subprocess.run(["git", *args], input=data, capture_output=True)
+def git(*args, data=None, allowed=(0,), env=None):
+    result = subprocess.run(["git", *args], input=data, capture_output=True, env=env)
     if result.returncode not in allowed:
         record(result.stderr.decode("utf-8", errors="replace"))
         raise RuntimeError(f"git {args[0]} 执行失败，退出码 {result.returncode}")
@@ -122,17 +122,26 @@ class Snapshot:
         return f"refs/heads/sync/{self.custom[:12]}-{self.upstream[:12]}"
 
 
-def merge(custom, upstream):
+def merge(custom, upstream, *, trial=False):
     # merge-tree 不检出上游代码，也不会把冲突标记留在工作目录中。
-    result = git("merge-tree", "--write-tree", "--name-only", "-z", custom, upstream,
+    result = git("-c", "merge.conflictStyle=diff3", "merge-tree", "--write-tree", "--name-only", "-z", custom, upstream,
                  allowed=(0, 1))
     tree, *paths = result.stdout.split(b"\0")
     if result.returncode:
+        conflicts = []
         for path in paths:
             if not path:
                 break
+            conflicts.append(os.fsdecode(path))
             record("冲突文件 " + json.dumps(os.fsdecode(path), ensure_ascii=False))
-        raise RuntimeError("自动合并冲突，请从记录的 custom 和上游提交人工解决")
+        if not trial or len(conflicts) != 1:
+            raise RuntimeError("自动合并冲突，请从记录的 custom 和上游提交人工解决")
+        import repair
+        path = conflicts[0]
+        if path not in repair.SOURCES:
+            raise RuntimeError("冲突文件不在修复范围内")
+        repair.context(path, text("show", oid(tree.decode()) + ":" + path), "conflict")
+        output("conflict", "conflict:" + path)
     message = f"chore(sync): merge upstream release {upstream[:12]}\n".encode()
     return oid(git("commit-tree", oid(tree.decode()), "-p", custom, "-p", upstream,
                    data=message).stdout.decode().strip())
@@ -161,7 +170,9 @@ def select_tag(requested):
     return tag
 
 
-def plan(trigger, bundle, resolution, *, preview=False, requested="", reviewed=""):
+def plan(trigger, bundle, resolution, *, preview=False, requested="", reviewed="", trial=False):
+    if trial and (not preview or resolution or reviewed):
+        raise RuntimeError("自动修复试验仅限普通只验证任务")
     if (requested or reviewed) and not preview:
         raise RuntimeError("指定历史版本或已审查提交仅限只验证模式")
     tag = select_tag(requested)
@@ -175,6 +186,8 @@ def plan(trigger, bundle, resolution, *, preview=False, requested="", reviewed="
     master = fetch(FORK, "refs/heads/master")
     custom = fetch(FORK, "refs/heads/custom")
     record(f"上游 {tag} {upstream}\nFork master {master}\nFork custom {custom}")
+    if trial:
+        output("master", master)
     if reviewed and reviewed != upstream:
         raise RuntimeError("审查记录与目标提交不一致")
     if trigger != custom:
@@ -210,7 +223,7 @@ def plan(trigger, bundle, resolution, *, preview=False, requested="", reviewed="
     elif included:
         candidate = custom
     else:
-        candidate = merge(custom, upstream)
+        candidate = merge(custom, upstream, trial=trial)
     result = Snapshot(custom, upstream, candidate, tag)
     if release.workspace_version(candidate) != release.version(tag):
         raise RuntimeError("候选提交版本与上游正式版不一致")
@@ -307,7 +320,8 @@ def main():
     try:
         if action == "plan":
             result = plan(custom, bundle, os.getenv("RESOLUTION", ""), preview=preview,
-                          requested=os.getenv("TARGET_TAG", ""), reviewed=os.getenv("REVIEWED_SHA", ""))
+                          requested=os.getenv("TARGET_TAG", ""), reviewed=os.getenv("REVIEWED_SHA", ""),
+                          trial=os.getenv("TRY_REPAIR") == "true")
             if not result:
                 return
             output("candidate", result.candidate)

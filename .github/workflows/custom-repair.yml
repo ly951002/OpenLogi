@@ -1,0 +1,151 @@
+name: Preview a bounded custom repair
+
+on:
+  workflow_call:
+    inputs:
+      attempt: {required: true, type: number}
+      master: {required: true, type: string}
+      upstream: {required: true, type: string}
+      tag: {required: true, type: string}
+      candidate: {required: true, type: string}
+      bundle: {required: true, type: string}
+      diagnostic: {required: true, type: string}
+    outputs:
+      candidate:
+        value: ${{ jobs.inspect.outputs.candidate }}
+      bundle:
+        value: ${{ jobs.inspect.outputs.bundle }}
+      diagnostic:
+        value: ${{ jobs.check.outputs.diagnostic }}
+
+permissions:
+  contents: read
+
+env:
+  VERIFY_ONLY: 'true'
+  MASTER_SHA: ${{ inputs.master }}
+  UPSTREAM_SHA: ${{ inputs.upstream }}
+  UPSTREAM_TAG: ${{ inputs.tag }}
+  ATTEMPT: ${{ inputs.attempt }}
+  CANDIDATE: ${{ inputs.candidate }}
+  DIAGNOSTIC: ${{ inputs.diagnostic }}
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      prompt: ${{ steps.prompt.outputs.artifact-id }}
+    permissions:
+      contents: read
+      statuses: write
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - &source
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          artifact-ids: ${{ inputs.bundle }}
+          merge-multiple: true
+          path: ${{ runner.temp }}
+      - name: Check the original refs and reserve an attempt
+        env:
+          REVIEWED_COMMIT: ${{ vars.CUSTOM_REVIEWED_COMMIT }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/custom-release/repair.py prepare
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        id: prompt
+        with:
+          name: prompt-${{ inputs.attempt }}
+          path: ${{ runner.temp }}/prompt.txt
+          if-no-files-found: error
+          retention-days: 1
+
+  propose:
+    needs: prepare
+    environment: custom-codex-preview
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    outputs:
+      answer: ${{ steps.answer.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: .github/scripts/custom-release
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          artifact-ids: ${{ needs.prepare.outputs.prompt }}
+          merge-multiple: true
+          path: ${{ runner.temp }}
+      - name: Request one JSON edit without tools
+        timeout-minutes: 2
+        env:
+          OPENAI_API_KEY: ${{ secrets.CUSTOM_CODEX_API_KEY }}
+        run: python3 .github/scripts/custom-release/repair.py ask
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        id: answer
+        with:
+          name: answer-${{ inputs.attempt }}
+          path: ${{ runner.temp }}/answer.json
+          if-no-files-found: error
+          retention-days: 14
+
+  inspect:
+    needs: propose
+    runs-on: ubuntu-latest
+    outputs:
+      candidate: ${{ steps.apply.outputs.candidate }}
+      bundle: ${{ steps.bundle.outputs.artifact-id }}
+    steps:
+      - *checkout
+      - *source
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          artifact-ids: ${{ needs.propose.outputs.answer }}
+          merge-multiple: true
+          path: ${{ runner.temp }}
+      - id: apply
+        env:
+          GIT_AUTHOR_NAME: github-actions[bot]
+          GIT_AUTHOR_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+          GIT_COMMITTER_NAME: github-actions[bot]
+          GIT_COMMITTER_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+        run: python3 .github/scripts/custom-release/repair.py apply
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        id: bundle
+        with:
+          name: repair-${{ inputs.attempt }}-${{ steps.apply.outputs.candidate }}
+          path: |
+            ${{ runner.temp }}/candidate.bundle
+            ${{ runner.temp }}/repair.diff
+          if-no-files-found: error
+          retention-days: 14
+
+  check:
+    needs: inspect
+    uses: ./.github/workflows/custom-validate.yml
+    with:
+      upstream: ${{ inputs.upstream }}
+      tag: ${{ inputs.tag }}
+      candidate: ${{ needs.inspect.outputs.candidate }}
+      bundle: ${{ needs.inspect.outputs.bundle }}
+      verify_only: true
+      trial: true
+      attempt: ${{ inputs.attempt }}
+      diagnostic: ${{ inputs.diagnostic }}
+
+  finish:
+    needs: [inspect, check]
+    if: "!needs.check.outputs.diagnostic"
+    runs-on: ubuntu-latest
+    steps:
+      - *checkout
+      - env:
+          CANDIDATE: ${{ needs.inspect.outputs.candidate }}
+        run: python3 .github/scripts/custom-release/repair.py finish
