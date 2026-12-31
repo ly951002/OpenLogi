@@ -1,0 +1,224 @@
+name: Custom Windows release
+
+on:
+  push:
+    branches: [custom]
+  workflow_dispatch:
+    inputs:
+      expected_sha:
+        description: Exact commit verified by the sync workflow (optional for manual runs)
+        type: string
+        required: false
+      publish:
+        description: Publish the verified Windows build to this fork
+        type: boolean
+        required: true
+        default: false
+
+# 同一时间只处理一个版本。新的提交到达时，发布前还会检查远端分支。
+concurrency:
+  group: openlogi-custom-release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+# 只有在仓库中明确指定自有 Pages 地址和公钥后，才能生成可更新的版本。
+env:
+  EXPECTED_SHA: ${{ inputs.expected_sha }}
+  OPENLOGI_UPDATE_BASE_URL: ${{ vars.CUSTOM_PAGES_BASE_URL }}
+  OPENLOGI_UPDATE_MINISIGN_PUBLIC_KEY: ${{ vars.CUSTOM_MINISIGN_PUBLIC_KEY }}
+
+jobs:
+  prepare:
+    if: github.repository == 'ly951002/OpenLogi' && github.ref == 'refs/heads/custom'
+    runs-on: ubuntu-latest
+    outputs:
+      build: ${{ steps.plan.outputs.build }}
+      repair: ${{ steps.plan.outputs.repair }}
+      version: ${{ steps.plan.outputs.version }}
+      stem: ${{ steps.plan.outputs.stem }}
+      base: ${{ steps.plan.outputs.base }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install Minisign for disposable test keys
+        run: sudo apt-get update && sudo apt-get install -y minisign
+      - name: Test release decisions without a token
+        run: python3 .github/scripts/custom-release/test_release.py
+      - name: Check commit and existing release
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/custom-release/release.py prepare
+
+  build:
+    needs: prepare
+    if: needs.prepare.outputs.build == 'true'
+    runs-on: windows-2022
+    timeout-minutes: 120
+    outputs:
+      artifact: ${{ steps.packages.outputs.artifact-id }}
+      build_date: ${{ steps.bundle.outputs.build_date }}
+    env:
+      RUST_TEST_THREADS: '1'
+      RUST_MIN_STACK: '16777216'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_PROFILE_RELEASE_LTO: 'off'
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: '2'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: custom-windows-x64
+          cache-targets: false
+      - name: Check source and run Windows regression tests
+        shell: pwsh
+        run: ./.github/scripts/custom-release/verify.ps1
+      - name: Stamp custom version in the runner checkout
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: cargo run --locked -p xtask -- release stamp-version --version "$env:VERSION"
+      - name: Compile four x64 executables with the static CRT
+        env:
+          RUSTFLAGS: -C target-feature=+crt-static
+        run: cargo build --locked --release --target x86_64-pc-windows-msvc -p openlogi-desktop -p openlogi-overlay -p openlogi-agent -p openlogi --bin openlogi-desktop --bin openlogi-overlay --bin openlogi-agent --bin openlogi
+      - name: Create and verify the portable ZIP and MSI
+        id: bundle
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $tools = Join-Path $env:RUNNER_TEMP wix
+          dotnet tool install wix --version 6.0.2 --tool-path $tools
+          $env:PATH = "$tools;$env:PATH"
+          wix extension add WixToolset.UI.wixext/6.0.2
+          wix extension add WixToolset.Util.wixext/6.0.2
+          ./.github/scripts/custom-release/package.ps1
+          "build_date=$([datetime]::UtcNow.ToString('yyyy-MM-dd'))" >> $env:GITHUB_OUTPUT
+      - uses: actions/upload-artifact@v7
+        id: packages
+        with:
+          name: ${{ needs.prepare.outputs.stem }}-${{ github.run_attempt }}
+          path: dist/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+  sign:
+    needs: [prepare, build]
+    if: github.event_name == 'push' || inputs.publish
+    runs-on: ubuntu-latest
+    environment: custom-signing
+    outputs:
+      artifact: ${{ steps.signed.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact }}
+          merge-multiple: true
+          path: dist
+      - name: Install Minisign
+        run: sudo apt-get update && sudo apt-get install -y minisign
+      - name: Sign packages and manifest
+        env:
+          OPENLOGI_UPDATE_MINISIGN_SECRET_KEY: ${{ secrets.CUSTOM_MINISIGN_SECRET_KEY }}
+        run: python3 .github/scripts/custom-release/release.py sign
+      - uses: actions/upload-artifact@v7
+        id: signed
+        with:
+          name: signed-${{ needs.prepare.outputs.stem }}-${{ github.run_attempt }}
+          path: dist/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+  publish:
+    needs: [prepare, build, sign]
+    if: github.event_name == 'push' || inputs.publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          artifact-ids: ${{ needs.sign.outputs.artifact }}
+          merge-multiple: true
+          path: dist
+      - name: Install Minisign
+        run: sudo apt-get update && sudo apt-get install -y minisign
+      - name: Verify hashes and publish the completed draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_SHA: ${{ needs.prepare.outputs.base }}
+          BUILD_DATE: ${{ needs.build.outputs.build_date }}
+        run: python3 .github/scripts/custom-release/release.py publish
+
+  # 同一提交已存在完整 Release 时，只重新验证下载和部署清单。
+  feed:
+    needs: [prepare, publish]
+    outputs:
+      artifact: ${{ steps.feed.outputs.name }}
+    if: >-
+      !cancelled() && needs.prepare.result == 'success' &&
+      (github.event_name == 'push' || inputs.publish) &&
+      (needs.publish.result == 'success' || needs.prepare.outputs.repair == 'true')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install Minisign
+        run: sudo apt-get update && sudo apt-get install -y minisign
+      - name: Download and verify all public release files
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/custom-release/release.py feed
+      - id: feed
+        run: echo "name=custom-feed-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: site
+          name: ${{ steps.feed.outputs.name }}
+
+  deploy:
+    needs: feed
+    if: "!cancelled() && needs.feed.result == 'success'"
+    runs-on: ubuntu-latest
+    environment: github-pages
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    steps:
+      - name: Check custom again after environment approval
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: test "$(gh api repos/ly951002/OpenLogi/git/ref/heads/custom --jq .object.sha)" = "$GITHUB_SHA"
+      - uses: actions/deploy-pages@v4
+        with:
+          artifact_name: ${{ needs.feed.outputs.artifact }}
