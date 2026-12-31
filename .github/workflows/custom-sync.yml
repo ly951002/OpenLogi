@@ -1,0 +1,198 @@
+name: Sync upstream into custom
+
+on:
+  schedule:
+    # 北京时间每天 04:17。定时任务仅在默认分支为 custom 时执行。
+    - cron: '17 20 * * *'
+  workflow_dispatch:
+    inputs:
+      resolution:
+        description: Reviewed sync/* branch containing both current tips, if needed
+        type: string
+        required: false
+      retried:
+        description: Automatic retry after a concurrent change
+        type: boolean
+        default: false
+
+# 与定制发布共用并发组。只发起后续任务，不在组内等待它完成。
+concurrency:
+  group: openlogi-custom-release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    if: github.repository == 'ly951002/OpenLogi' && github.ref == 'refs/heads/custom'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Test merges in disposable local repositories
+        run: python3 .github/scripts/custom-release/test_sync.py
+
+  plan:
+    needs: tests
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      upstream: ${{ steps.plan.outputs.upstream }}
+      candidate: ${{ steps.plan.outputs.candidate }}
+      validate: ${{ steps.plan.outputs.validate }}
+      retry: ${{ steps.plan.outputs.retry }}
+      bundle: ${{ steps.bundle.outputs.artifact-id }}
+    steps:
+      # 仅运行同步起点的代码。merge-tree 和 commit-tree 不检出候选代码。
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+      - name: Fast-forward fork master and prepare exact merge
+        id: plan
+        env:
+          RESOLUTION: ${{ inputs.resolution }}
+          GIT_AUTHOR_NAME: github-actions[bot]
+          GIT_AUTHOR_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+          GIT_COMMITTER_NAME: github-actions[bot]
+          GIT_COMMITTER_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+        run: python3 .github/scripts/custom-release/sync_upstream.py plan
+      - uses: actions/upload-artifact@v7
+        if: steps.plan.outputs.validate == 'true'
+        id: bundle
+        with:
+          name: sync-${{ steps.plan.outputs.candidate }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/candidate.bundle
+          if-no-files-found: error
+          retention-days: 14
+
+  validate:
+    needs: plan
+    if: needs.plan.outputs.validate == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, windows-2022]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          artifact-ids: ${{ needs.plan.outputs.bundle }}
+          merge-multiple: true
+          path: ${{ runner.temp }}
+      - name: Check out the exact candidate without write credentials
+        env:
+          UPSTREAM_SHA: ${{ needs.plan.outputs.upstream }}
+          CANDIDATE: ${{ needs.plan.outputs.candidate }}
+        run: python .github/scripts/custom-release/sync_upstream.py checkout
+      - uses: crate-ci/typos@8a48f81b6c64dcfea44b3633223084c4be58ac5f
+        if: runner.os == 'Linux'
+        with:
+          config: .config/typos.toml
+      - uses: ast-grep/action@370e627637505696e4365db4a149af9f2311afe8
+        if: runner.os == 'Linux'
+        with:
+          version: 0.45.1
+      - name: Check workflows and test signing with disposable keys
+        if: runner.os == 'Linux'
+        run: |
+          ast-grep scan .github
+          sudo apt-get update && sudo apt-get install -y minisign
+          python3 .github/scripts/custom-release/test_release.py
+          python3 .github/scripts/custom-release/test_sync.py
+      - uses: dtolnay/rust-toolchain@stable
+        if: runner.os == 'Windows'
+        with:
+          targets: x86_64-pc-windows-msvc
+          components: rustfmt, clippy
+      - name: Verify Windows workspace and build application binaries
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          ./.github/scripts/custom-release/verify.ps1
+          cargo build --locked -p openlogi-desktop -p openlogi-overlay -p openlogi-agent -p openlogi
+          "Windows automated checks only. Hardware and Typeless not tested." >> $env:GITHUB_STEP_SUMMARY
+
+  promote:
+    needs: [plan, validate]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      retry: ${{ steps.advance.outputs.retry }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+      # 只读取 plan 生成的对象，绝不执行验证任务里的代码或脚本。
+      - uses: actions/download-artifact@v8
+        with:
+          artifact-ids: ${{ needs.plan.outputs.bundle }}
+          merge-multiple: true
+          path: ${{ runner.temp }}
+      - name: Recheck both branch tips and fast-forward custom
+        id: advance
+        env:
+          UPSTREAM_SHA: ${{ needs.plan.outputs.upstream }}
+          CANDIDATE: ${{ needs.plan.outputs.candidate }}
+        run: python3 .github/scripts/custom-release/sync_upstream.py promote
+
+  follow-up:
+    needs: [plan, promote]
+    if: >-
+      !cancelled() && needs.plan.result == 'success' &&
+      (needs.plan.outputs.retry == 'true' || needs.plan.outputs.validate == 'false' ||
+       needs.promote.result == 'success')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Retry once on a new tip or dispatch the pinned release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RESOLUTION: ${{ inputs.resolution }}
+          RETRIED: ${{ inputs.retried }}
+          RETRY: ${{ needs.plan.outputs.retry == 'true' || needs.promote.outputs.retry == 'true' }}
+          CANDIDATE: ${{ needs.plan.outputs.candidate }}
+        run: python3 .github/scripts/custom-release/sync_upstream.py next
+
+  notify:
+    needs: [tests, plan, validate, promote, follow-up]
+    if: failure() && github.repository == 'ly951002/OpenLogi' && github.ref == 'refs/heads/custom'
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - name: Report failure and optionally notify the configured issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE: ${{ vars.CUSTOM_SYNC_ISSUE }}
+          UPSTREAM: ${{ needs.plan.outputs.upstream }}
+          CANDIDATE: ${{ needs.plan.outputs.candidate }}
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT"
+          failed=$(jq -r 'to_entries | map(select(.value.result=="failure") | .key) | join(", ")' <<< "$RESULTS")
+          echo "::error::Custom sync failed in $failed. See $url"
+          printf 'Custom sync failed in %s. [Run log](%s)\n\nCustom %s · upstream %s · candidate %s\n' \
+            "$failed" "$url" "$GITHUB_SHA" "${UPSTREAM:-see log}" "${CANDIDATE:-none}" >> "$GITHUB_STEP_SUMMARY"
+          if [[ -n "$ISSUE" ]]; then
+            [[ "$ISSUE" =~ ^[1-9][0-9]*$ ]]
+            gh issue comment "$ISSUE" --repo "$GITHUB_REPOSITORY" --body-file "$GITHUB_STEP_SUMMARY"
+          fi
