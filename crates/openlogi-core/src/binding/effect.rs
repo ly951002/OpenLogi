@@ -38,6 +38,8 @@ pub enum Effect<'a> {
     /// Press an already-resolved keyboard chord: a user-recorded
     /// [`Action::CustomShortcut`], or a workflow's `PressKey` step.
     Key(&'a KeyCombo),
+    /// 一次完整的修饰键按下和释放，不包含普通键。
+    TapModifier(super::BareModifiers),
     /// A user-recorded chord whose output is held by a lifecycle-aware
     /// runtime. A one-shot executor treats this as [`Effect::Key`] so direct
     /// dispatch remains balanced when no matching release can arrive.
@@ -296,6 +298,7 @@ impl Action {
             Action::HorizontalScrollRight => Effect::Scroll { dx: 1, dy: 0 },
 
             Action::CustomShortcut(combo) => Effect::Key(combo),
+            Action::TapModifier(mods) => Effect::TapModifier(*mods),
             Action::HoldShortcut(combo) | Action::TapKeyHoldingModifiers(combo) => {
                 Effect::HeldKey(combo)
             }

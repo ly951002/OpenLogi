@@ -512,6 +512,7 @@ fn hold_modifier_bits() {
 #[cfg(target_os = "windows")]
 fn sided_modifiers_wire_format() {
     assert_wire(&Action::HoldModifier("RAlt".parse().unwrap()), "3dfb0008");
+    assert_wire(&Action::TapModifier("RAlt".parse().unwrap()), "41fb0008");
     assert_wire(&"LCtrl+RAlt+F12".parse::<KeyCombo>().unwrap(), "fb000945");
     assert_wire(&"RCtrl+LAlt+F12".parse::<KeyCombo>().unwrap(), "fb000645");
     assert_wire(&"RShift+Space".parse::<KeyCombo>().unwrap(), "fb00202c");

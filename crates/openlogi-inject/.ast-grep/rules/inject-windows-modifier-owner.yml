@@ -1,0 +1,21 @@
+id: inject-windows-modifier-owner
+language: rust
+severity: error
+message: Windows 修饰键选侧由 ModifiersDown::resolve 统一处理，点按和持键必须共用同一判断。
+files:
+  - crates/openlogi-inject/src/inject/windows.rs
+  - crates/openlogi-inject/src/inject/windows/**/*.rs
+rule:
+  any:
+    - pattern: $MODS.control_side()
+    - pattern: $MODS.alt_side()
+    - pattern: $MODS.shift_side()
+    - kind: scoped_identifier
+      regex: '^Modifiers::(LEFT|RIGHT)_(CONTROL|ALT|SHIFT)$'
+  not:
+    inside:
+      kind: function_item
+      has:
+        field: name
+        regex: '^resolve$'
+      stopBy: end

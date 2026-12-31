@@ -65,6 +65,12 @@ enum HeldKey {
     Control,
     Shift,
     Alt,
+    #[cfg(target_os = "windows")]
+    RightControl,
+    #[cfg(target_os = "windows")]
+    RightShift,
+    #[cfg(target_os = "windows")]
+    RightAlt,
     Key(KeyboardUsage),
 }
 
@@ -82,14 +88,29 @@ enum HeldKey {
 enum HeldChordKind {
     Chord(KeyCombo, HeldKeys),
     Modifiers(BareModifiers),
+    // 默认修饰键可以沿用已按下的右键，释放时不能依据当时的键盘状态重新选侧。
+    #[cfg(target_os = "windows")]
+    Resolved(Vec<HeldKey>, Option<HeldKey>),
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 impl HeldChordKind {
     fn held_keys(&self) -> Vec<HeldKey> {
+        self.held_keys_with(held_keys_for_modifiers)
+    }
+
+    fn held_keys_with(&self, resolve: impl FnOnce(Modifiers) -> Vec<HeldKey>) -> Vec<HeldKey> {
         match self {
-            Self::Chord(combo, keys) => held_keys(combo, *keys),
-            Self::Modifiers(mods) => held_keys_for_modifiers(mods.modifiers()),
+            Self::Chord(combo, keys) => {
+                let mut held = resolve(combo.modifiers());
+                if *keys == HeldKeys::WholeChord {
+                    held.push(HeldKey::key(combo.key()));
+                }
+                held
+            }
+            Self::Modifiers(mods) => resolve(mods.modifiers()),
+            #[cfg(target_os = "windows")]
+            Self::Resolved(keys, _) => keys.clone(),
         }
     }
 
@@ -98,6 +119,8 @@ impl HeldChordKind {
         match self {
             Self::Chord(combo, HeldKeys::ModifiersOnly) => Some(HeldKey::key(combo.key())),
             Self::Chord(_, HeldKeys::WholeChord) | Self::Modifiers(_) => None,
+            #[cfg(target_os = "windows")]
+            Self::Resolved(_, tap) => *tap,
         }
     }
 }
@@ -289,29 +312,20 @@ impl HeldOutput {
 static HELD_OUTPUT: LazyLock<Mutex<HeldOutput>> =
     LazyLock::new(|| Mutex::new(HeldOutput::default()));
 
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-fn held_keys(combo: &KeyCombo, held: HeldKeys) -> Vec<HeldKey> {
-    let mut keys = held_keys_for_modifiers(combo.modifiers());
-    if held == HeldKeys::WholeChord {
-        keys.push(HeldKey::key(combo.key()));
-    }
-    keys
-}
-
 /// The physical modifier outputs for `mods`, after the per-platform mapping:
 /// Cmd is Control on Linux and Windows, and Super is Command on macOS. Shared
 /// by chords and bare-modifier holds, so both resolve a modifier to the same
 /// owner. Emits no [`HeldKey::Key`], so a modifier-only hold cannot own an
 /// ordinary key and therefore cannot release one a concurrent chord still
 /// holds.
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn held_keys_for_modifiers(mods: Modifiers) -> Vec<HeldKey> {
     let mut keys = Vec::with_capacity(4);
     #[cfg(target_os = "macos")]
     if mods.contains(Modifiers::COMMAND) || mods.contains(Modifiers::SUPER) {
         keys.push(HeldKey::Command);
     }
-    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    #[cfg(target_os = "linux")]
     if mods.contains(Modifiers::COMMAND) || mods.contains(Modifiers::CONTROL) {
         keys.push(HeldKey::Control);
     }
@@ -325,11 +339,16 @@ fn held_keys_for_modifiers(mods: Modifiers) -> Vec<HeldKey> {
     if mods.contains(Modifiers::OPTION) {
         keys.push(HeldKey::Alt);
     }
-    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    #[cfg(target_os = "linux")]
     if mods.contains(Modifiers::SUPER) {
         keys.push(HeldKey::Super);
     }
     keys
+}
+
+#[cfg(target_os = "windows")]
+fn held_keys_for_modifiers(mods: Modifiers) -> Vec<HeldKey> {
+    windows::ModifiersDown::default().resolve(mods)
 }
 
 /// A shortcut-table entry, parsed once into the chord it names. The tables are
@@ -559,14 +578,14 @@ impl HeldChord {
     /// way the original press did.
     pub fn replace(&mut self, combo: &KeyCombo, keys: HeldKeys) {
         let old = std::mem::replace(&mut self.kind, HeldChordKind::Chord(combo.clone(), keys));
-        hold_transition(Some(&old), Some(&self.kind));
+        hold_transition(Some(&old), Some(&mut self.kind));
     }
 
     /// Replace this hold with a bare-modifier set, preserving outputs shared
     /// by both.
     pub fn replace_modifier(&mut self, mods: BareModifiers) {
         let old = std::mem::replace(&mut self.kind, HeldChordKind::Modifiers(mods));
-        hold_transition(Some(&old), Some(&self.kind));
+        hold_transition(Some(&old), Some(&mut self.kind));
     }
 }
 
@@ -593,10 +612,10 @@ impl Drop for HeldChord {
 pub fn press_hold(combo: &KeyCombo, keys: HeldKeys) -> HeldChord {
     // Construct the owner before posting the edge so unwinding from the
     // platform backend still balances any ownership transition it completed.
-    let held = HeldChord {
+    let mut held = HeldChord {
         kind: HeldChordKind::Chord(combo.clone(), keys),
     };
-    hold_transition(None, Some(&held.kind));
+    hold_transition(None, Some(&mut held.kind));
     held
 }
 
@@ -608,14 +627,17 @@ pub fn press_hold(combo: &KeyCombo, keys: HeldKeys) -> HeldChord {
 /// HID keyboard: posted as `CGEvent`s alone, the modifiers reach only consumers
 /// that read modifier state, such as menus.
 pub fn press_hold_modifier(mods: BareModifiers) -> HeldChord {
-    let held = HeldChord {
+    let mut held = HeldChord {
         kind: HeldChordKind::Modifiers(mods),
     };
-    hold_transition(None, Some(&held.kind));
+    hold_transition(None, Some(&mut held.kind));
     held
 }
 
-fn hold_transition(released: Option<&HeldChordKind>, pressed: Option<&HeldChordKind>) {
+fn hold_transition(released: Option<&HeldChordKind>, pressed: Option<&mut HeldChordKind>) {
+    // 仅 Windows 需要写回实际按下的左右键，其他平台只读取按键组合。
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    let pressed = pressed.map(|kind| &*kind);
     cfg_select! {
         target_os = "macos" => {
             let mut output = HELD_OUTPUT.lock().unwrap_or_else(PoisonError::into_inner);
@@ -651,8 +673,8 @@ fn hold_transition(released: Option<&HeldChordKind>, pressed: Option<&HeldChordK
             let mut output = HELD_OUTPUT.lock().unwrap_or_else(PoisonError::into_inner);
             // Read the modifiers under the lock that orders held edges, so no
             // other held edge lands between the read and the send.
-            let already_down = windows::held_modifiers_down(&output);
-            let transition = output.transition_around(released, pressed, &already_down);
+            let down = windows::ModifiersDown::current(&output);
+            let transition = down.transition(&mut output, released, pressed);
             windows::hold_keys(&transition.up, KeyPhase::Up);
             windows::hold_keys(&transition.down, KeyPhase::Down);
             if let Some(key) = transition.tap {
@@ -1418,7 +1440,7 @@ mod tests {
     fn super_plus_command_owns_the_physical_key_once() {
         let chord = combo("Cmd+Super+A");
         assert_eq!(
-            super::held_keys(&chord, HeldKeys::WholeChord),
+            whole(&chord).held_keys(),
             vec![HeldKey::Command, HeldKey::Key(chord.key())]
         );
     }
