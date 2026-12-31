@@ -20,6 +20,7 @@ use openlogi_core::binding::{
 
 use super::editor_mode::Selection;
 use super::force_sensing::{PressForce, force_sensing_row};
+use super::shortcut::invalid_part;
 use super::thumbwheel::{ThumbwheelDirection, ThumbwheelPreset, custom_pair_label};
 use super::view::MouseModelView;
 use crate::features::binding_editor::{
@@ -103,21 +104,12 @@ pub(super) enum ShortcutError {
     ShiftedSymbol,
 }
 
-/// Whether the custom shortcut editor records a tapped or a held chord.
+/// 触发方式与快捷键是否包含普通键无关。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum ShortcutMode {
     #[default]
     Tap,
     Hold,
-}
-
-impl ShortcutMode {
-    fn action(self, combo: openlogi_core::binding::KeyCombo) -> Action {
-        match self {
-            Self::Tap => Action::CustomShortcut(combo),
-            Self::Hold => Action::HoldShortcut(combo),
-        }
-    }
 }
 
 pub(super) fn binding_inspector(
@@ -678,6 +670,7 @@ fn thumbwheel_inspector(
             tr!("common.preset"),
             current_icon,
             current_label,
+            None,
             picker,
             pal,
         ))
@@ -932,6 +925,7 @@ fn current_action_card(
         tr!("actions.current_action"),
         action_icon_path(action),
         localized_action_label(action),
+        ShortcutMode::saved(action),
         picker,
         pal,
     )
@@ -943,6 +937,7 @@ fn gesture_summary_card(picker: ActionPickerContext<'_>, pal: Palette) -> impl I
         tr!("actions.current_action"),
         GESTURE_BUTTON_ICON,
         tr!("actions.five_directions"),
+        None,
         picker,
         pal,
     )
@@ -953,6 +948,7 @@ fn selection_card(
     caption: gpui::SharedString,
     icon: &'static str,
     value: gpui::SharedString,
+    shortcut: Option<(ShortcutMode, String)>,
     picker: ActionPickerContext<'_>,
     pal: Palette,
 ) -> impl IntoElement {
@@ -1016,6 +1012,12 @@ fn selection_card(
         .on_click(move |_, window, cx| {
             view.update(cx, |model, cx| {
                 toggle(model, window, cx, opening);
+                if opening && let Some((mode, label)) = &shortcut {
+                    model.edit_picker_drafts(|draft| draft.shortcut_mode = *mode);
+                    model
+                        .custom_shortcut_input
+                        .update(cx, |input, cx| input.set_value(label.clone(), window, cx));
+                }
                 cx.notify();
             });
         })
@@ -1024,7 +1026,7 @@ fn selection_card(
 /// Whether the control the picker binds delivers a release, so a held action
 /// can last as long as its press. Thumb-wheel turns fire once and have none.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Release {
+pub(super) enum Release {
     Delivered,
     None,
 }
@@ -1049,7 +1051,7 @@ fn action_library(
         .gap_2()
         .pt_1()
         .child(custom_shortcut_editor(
-            id_prefix, &picker, release, on_pick, pal,
+            id_prefix, &picker, release, on_pick, pal, cx,
         ))
         .child(application_editor(
             id_prefix,
@@ -1101,10 +1103,7 @@ fn action_library(
         )
 }
 
-/// A single-field "Custom Shortcut" editor, matching the Action Ring editor's
-/// `shortcut_editor` (`features/action_ring/editor.rs`) so the same custom
-/// action is reachable from the plain per-button picker, not just the ring.
-/// Record fills the field from the next key press; Add commits the field.
+/// 修饰键、录制及直接输入共用同一份可编辑文本。
 #[expect(
     clippy::too_many_lines,
     reason = "the editor lays out its mode, field and error rows inline"
@@ -1115,6 +1114,7 @@ fn custom_shortcut_editor(
     release: Release,
     on_pick: &PickFn,
     pal: Palette,
+    cx: &Context<MouseModelView>,
 ) -> impl IntoElement {
     let input = picker.shortcut_input;
     // Without a release a held chord could only be tapped, so only Tap is offered.
@@ -1134,7 +1134,8 @@ fn custom_shortcut_editor(
         .when(release == Release::Delivered, |editor| {
             editor.child(
                 h_flex()
-                    .gap_2()
+                    .flex_wrap()
+                    .gap_1()
                     .child(shortcut_mode_button(
                         id_prefix,
                         picker,
@@ -1160,22 +1161,36 @@ fn custom_shortcut_editor(
                         .child(control_input(input).cleanable(true)),
                 )
                 .child(
-                    div().track_focus(picker.shortcut_record_focus).child(
-                        Button::new(format!("{id_prefix}-custom-shortcut-record"))
-                            .debug_selector(move || format!("{id_prefix}-custom-shortcut-record"))
-                            .compact()
-                            .selected(recording)
-                            .label(if recording {
-                                tr!("common.cancel")
-                            } else {
-                                tr!("actions.record_shortcut")
-                            })
-                            .on_click(move |_, window, cx| {
-                                record_view.update(cx, |view, cx| {
-                                    view.toggle_shortcut_recording(window, cx);
-                                });
-                            }),
-                    ),
+                    div()
+                        .track_focus(picker.shortcut_record_focus)
+                        .on_modifiers_changed({
+                            let view = view.clone();
+                            move |event, window, cx| {
+                                if recording {
+                                    view.update(cx, |view, cx| {
+                                        view.record_modifiers(event.modifiers, window, cx);
+                                    });
+                                }
+                            }
+                        })
+                        .child(
+                            Button::new(format!("{id_prefix}-custom-shortcut-record"))
+                                .debug_selector(move || {
+                                    format!("{id_prefix}-custom-shortcut-record")
+                                })
+                                .compact()
+                                .selected(recording)
+                                .label(if recording {
+                                    tr!("common.cancel")
+                                } else {
+                                    tr!("actions.record_shortcut")
+                                })
+                                .on_click(move |_, window, cx| {
+                                    record_view.update(cx, |view, cx| {
+                                        view.toggle_shortcut_recording(window, cx);
+                                    });
+                                }),
+                        ),
                 )
                 .child(
                     Button::new(format!("{id_prefix}-custom-shortcut-add"))
@@ -1184,11 +1199,11 @@ fn custom_shortcut_editor(
                         .label(tr!("common.add"))
                         .on_click(move |_, window, cx| {
                             let shortcut = submit_input.read(cx).value().to_string();
-                            match shortcut.parse::<openlogi_core::binding::KeyCombo>() {
-                                Ok(combo) => (on_pick)(mode.action(combo), window, cx),
-                                Err(_) => view.update(cx, |view, cx| {
+                            match mode.action(&shortcut, release) {
+                                Ok(action) => (on_pick)(action, window, cx),
+                                Err(error) => view.update(cx, |view, cx| {
                                     view.edit_picker_drafts(|drafts| {
-                                        drafts.invalid.shortcut = Some(ShortcutError::Unrecognized);
+                                        drafts.invalid.shortcut = Some(error);
                                     });
                                     cx.notify();
                                 }),
@@ -1213,7 +1228,13 @@ fn custom_shortcut_editor(
                     .text_color(pal.text_danger)
                     .child(match error {
                         ShortcutError::Unrecognized => {
-                            tr!("action_ring.custom_action_invalid_input")
+                            let message = tr!("actions.invalid_shortcut");
+                            match invalid_part(&input.read(cx).value()) {
+                                Some(part) if !part.trim().is_empty() => {
+                                    format!("{part}  {message}").into()
+                                }
+                                _ => message,
+                            }
                         }
                         ShortcutError::ShiftedSymbol => tr!("actions.shifted_symbol_unrecordable"),
                     }),
@@ -1221,8 +1242,6 @@ fn custom_shortcut_editor(
         })
 }
 
-/// One Tap / Hold segment of the custom shortcut editor; the current mode
-/// takes the selected border and fill.
 fn shortcut_mode_button(
     id_prefix: &'static str,
     picker: &ActionPickerContext<'_>,
@@ -1244,7 +1263,10 @@ fn shortcut_mode_button(
         .label(label)
         .on_click(move |_, _, cx| {
             view.update(cx, |view, cx| {
-                view.edit_picker_drafts(|drafts| drafts.shortcut_mode = option);
+                view.edit_picker_drafts(|drafts| {
+                    drafts.shortcut_mode = option;
+                    drafts.invalid.shortcut = None;
+                });
                 cx.notify();
             });
         })

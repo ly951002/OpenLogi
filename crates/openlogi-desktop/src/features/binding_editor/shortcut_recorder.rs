@@ -1,7 +1,15 @@
-//! Records a custom shortcut from the next key the user presses.
+//! 在录制按钮拥有焦点时，记录组合键或单独的修饰键。
+
+use std::cell::Cell;
+use std::rc::Rc;
 
 use gpui::{Context, FocusHandle, Keystroke, Modifiers, Subscription, Window};
-use openlogi_core::binding::KeyCombo;
+use openlogi_core::binding::{
+    BareModifiers, KeyCombo, ModifierKey, ModifierSide, Modifiers as Keys,
+};
+
+#[cfg(target_os = "windows")]
+mod windows;
 
 #[cfg(test)]
 mod tests;
@@ -11,6 +19,8 @@ mod tests;
 pub(crate) enum Recording {
     /// A chord a custom shortcut can send.
     Chord(KeyCombo),
+    /// 所有修饰键已松开，期间未按普通键。
+    Bare(BareModifiers),
     /// The recording stopped without a chord: Escape without modifiers, or
     /// focus left the recording area.
     Cancelled,
@@ -53,37 +63,64 @@ fn is_symbol(key: &str) -> bool {
 }
 
 impl From<&Keystroke> for Recording {
-    /// Lone modifier presses never get here: GPUI reports them as modifier
-    /// changes, not as key presses.
     fn from(keystroke: &Keystroke) -> Self {
-        let modifiers = keystroke.modifiers;
-        if keystroke.key == "escape" && !modifiers.modified() {
+        if keystroke.key == "escape" && !keystroke.modifiers.modified() {
             return Self::Cancelled;
         }
-        let mut tokens = Vec::with_capacity(5);
-        if modifiers.platform {
-            // GPUI's platform modifier is Command on macOS and the logo key
-            // elsewhere, which a chord writes as `Super`.
-            tokens.push(if cfg!(target_os = "macos") {
-                "Cmd"
-            } else {
-                "Super"
-            });
+        capture(keystroke.modifiers, Some(&keystroke.key), side)
+    }
+}
+
+#[cfg(target_os = "windows")]
+use windows::side;
+
+#[cfg(not(target_os = "windows"))]
+fn side(_: ModifierKey) -> Option<ModifierSide> {
+    Some(ModifierSide::Default)
+}
+
+fn capture(
+    modifiers: Modifiers,
+    key: Option<&str>,
+    read_side: impl Fn(ModifierKey) -> Option<ModifierSide>,
+) -> Recording {
+    let mut keys = Keys::empty();
+    if modifiers.platform {
+        keys |= if cfg!(target_os = "macos") {
+            Keys::COMMAND
+        } else {
+            Keys::SUPER
+        };
+    }
+    for (group, pressed) in [
+        (ModifierKey::Control, modifiers.control),
+        (ModifierKey::Alt, modifiers.alt),
+        (ModifierKey::Shift, modifiers.shift),
+    ] {
+        if pressed {
+            let Some(position) = read_side(group) else {
+                return Recording::Unsupported;
+            };
+            let Ok(updated) = keys.with_side(group, Some(position)) else {
+                return Recording::Unsupported;
+            };
+            keys = updated;
         }
-        if modifiers.control {
-            tokens.push("Ctrl");
-        }
-        if modifiers.alt {
-            tokens.push("Alt");
-        }
-        if modifiers.shift {
-            tokens.push("Shift");
-        }
-        tokens.push(&keystroke.key);
-        tokens
-            .join("+")
-            .parse::<KeyCombo>()
-            .map_or(Self::Unsupported, Self::Chord)
+    }
+    let label = keys.rendered_label().unwrap_or_default();
+    if let Some(key) = key {
+        let chord = if label.is_empty() {
+            key.to_owned()
+        } else {
+            format!("{label}+{key}")
+        };
+        chord
+            .parse()
+            .map_or(Recording::Unsupported, Recording::Chord)
+    } else {
+        label
+            .parse()
+            .map_or(Recording::Unsupported, Recording::Bare)
     }
 }
 
@@ -110,9 +147,25 @@ pub(crate) trait RecordsShortcut: Sized + 'static {
 pub(crate) struct ShortcutRecorder {
     _interceptor: Subscription,
     _focus_out: Subscription,
+    _activation: Subscription,
+    pending: Rc<Cell<Option<Recording>>>,
+    peak: u8,
 }
 
 impl ShortcutRecorder {
+    /// 等待全部松开再确认，以便区分单独的右 Ctrl 和右 Ctrl 加普通键。
+    pub(crate) fn modifiers_changed(&mut self, modifiers: Modifiers) -> Option<Recording> {
+        let count = modifiers.number_of_modifiers();
+        if count == 0 {
+            return self.pending.take();
+        }
+        if count >= self.peak {
+            self.peak = count;
+            self.pending.set(Some(capture(modifiers, None, side)));
+        }
+        None
+    }
+
     /// Start recording for the view `cx` belongs to.
     pub(crate) fn start<V: RecordsShortcut>(
         focus: &FocusHandle,
@@ -123,13 +176,25 @@ impl ShortcutRecorder {
         let target = window.window_handle();
         let view = cx.weak_entity();
         let area = focus.clone();
+        let pending = Rc::new(Cell::new(None));
+        let released = Rc::clone(&pending);
         let interceptor = cx.intercept_keystrokes(move |event, window, cx| {
             if window.window_handle() != target {
                 return;
             }
             let recording = if area.contains_focused(window, cx) {
                 cx.stop_propagation();
-                Recording::from_press(&event.keystroke, window.modifiers())
+                // GPUI 为单独松开的修饰键生成一次不带左右信息的按键事件。
+                // 多个修饰键一起松开时只通知 modifiers_changed。
+                if matches!(
+                    event.keystroke.key.as_str(),
+                    "control" | "shift" | "alt" | "platform"
+                ) && !event.keystroke.modifiers.modified()
+                {
+                    released.take().unwrap_or(Recording::Unsupported)
+                } else {
+                    Recording::from_press(&event.keystroke, window.modifiers())
+                }
             } else {
                 Recording::Cancelled
             };
@@ -139,7 +204,15 @@ impl ShortcutRecorder {
         let focus_out = cx.on_focus_out(focus, window, |view, _, window, cx| {
             view.shortcut_recorded(Recording::Cancelled, window, cx);
         });
+        let activation = cx.observe_window_activation(window, |view, window, cx| {
+            if !window.is_window_active() {
+                view.shortcut_recorded(Recording::Cancelled, window, cx);
+            }
+        });
         Self {
+            pending,
+            peak: 0,
+            _activation: activation,
             _interceptor: interceptor,
             _focus_out: focus_out,
         }

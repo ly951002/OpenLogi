@@ -188,6 +188,8 @@ impl<'a> MouseWorkspaceData<'a> {
 pub struct MouseModelView {
     focus_handle: FocusHandle,
     current_device_key: Option<DeviceKey>,
+    editing_app: Option<String>,
+    binding_layer: BindingLayer,
     hovered: Option<MouseControlId>,
     mode: EditorMode,
     action_search: Entity<InputState>,
@@ -261,6 +263,8 @@ impl MouseModelView {
         Self {
             focus_handle: cx.focus_handle(),
             current_device_key: None,
+            editing_app: None,
+            binding_layer: BindingLayer::Normal,
             hovered: None,
             mode: EditorMode::Idle,
             action_search,
@@ -353,6 +357,19 @@ impl MouseModelView {
         self.mode = mem::take(&mut self.mode)
             .toggle_recording(|| ShortcutRecorder::start(area, window, cx));
         cx.notify();
+    }
+
+    pub(super) fn record_modifiers(
+        &mut self,
+        modifiers: gpui::Modifiers,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let EditorMode::Recording { recorder, .. } = &mut self.mode
+            && let Some(result) = recorder.modifiers_changed(modifiers)
+        {
+            self.shortcut_recorded(result, window, cx);
+        }
     }
 
     /// Change the open picker's drafts; nothing while it is closed. Callers
@@ -505,6 +522,16 @@ impl MouseModelView {
                 .and_then(AppState::current_record)
                 .map(DeviceRecord::device_key),
         );
+        // 切换应用或 G-Shift 层时关闭旧草稿，避免把它保存到另一个配置。
+        if let Some(state) = AppState::try_read(cx)
+            && (self.editing_app.as_deref() != state.editing_app()
+                || self.binding_layer != state.binding_layer())
+        {
+            self.editing_app = state.editing_app().map(str::to_owned);
+            self.binding_layer = state.binding_layer();
+            self.close_action_picker();
+            self.close_thumbwheel_preset_picker();
+        }
         let press_force = self.mode.press_force_mut()?;
         let facts = ForceSensingFacts::current(cx);
         ForceSensingSlider::sync(press_force, facts.as_ref(), window, cx);
@@ -524,20 +551,24 @@ impl RecordsShortcut for MouseModelView {
     ) {
         self.mode = mem::take(&mut self.mode).stop_recording();
         if let Some(drafts) = self.mode.drafts_mut() {
-            match recording {
-                Recording::Chord(combo) => {
-                    self.custom_shortcut_input.update(cx, |input, cx| {
-                        input.set_value(combo.rendered_label(), window, cx);
-                    });
-                    drafts.invalid.shortcut = None;
-                }
-                Recording::Cancelled => {}
+            let label = match recording {
+                Recording::Chord(combo) => Some(combo.rendered_label()),
+                Recording::Bare(mods) => Some(mods.rendered_label()),
+                Recording::Cancelled => None,
                 Recording::Unsupported => {
                     drafts.invalid.shortcut = Some(ShortcutError::Unrecognized);
+                    None
                 }
                 Recording::ShiftedSymbol => {
                     drafts.invalid.shortcut = Some(ShortcutError::ShiftedSymbol);
+                    None
                 }
+            };
+            if let Some(label) = label {
+                self.custom_shortcut_input.update(cx, |input, cx| {
+                    input.set_value(label, window, cx);
+                });
+                drafts.invalid.shortcut = None;
             }
         }
         cx.notify();

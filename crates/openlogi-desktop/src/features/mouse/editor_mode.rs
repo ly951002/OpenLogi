@@ -35,7 +35,7 @@ pub(super) enum EditorMode {
         drafts: PickerDrafts,
         tap_disclosed: bool,
         /// Held for its drop, which stops the recording.
-        _recorder: ShortcutRecorder,
+        recorder: ShortcutRecorder,
     },
 }
 
@@ -117,7 +117,7 @@ impl EditorMode {
                 selection,
                 drafts,
                 tap_disclosed,
-                _recorder: start(),
+                recorder: start(),
             },
             mode @ Self::Recording { .. } => mode.stop_recording(),
             mode @ (Self::Idle | Self::Selected(_)) => mode,
