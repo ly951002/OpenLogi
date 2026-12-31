@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import urllib.error
 from unittest.mock import Mock, patch
 
 import sync_upstream as sync
@@ -44,6 +45,7 @@ class SyncTest(unittest.TestCase):
         git("init", "-q", "-b", "master", "work")
         self.enterContext(contextlib.chdir("work"))
         git("remote", "add", "origin", self.fork)
+        self.commit("Cargo.toml", '[workspace.package]\nversion = "0.9.1"\n')
         self.base = self.commit("mouse.txt", "original\n1\n2\n3\n4\n5\nend\n")
         self.send(self.upstream, "master")
         self.send(self.fork, "master")
@@ -51,6 +53,23 @@ class SyncTest(unittest.TestCase):
         self.custom = self.commit("mouse.txt", "right alt\n1\n2\n3\n4\n5\nend\n")
         self.send(self.fork, "custom")
         self.log = self.enterContext(patch.object(sync, "record"))
+        self.tag = "v0.9.1"
+        self.stable(self.base)
+        self.enterContext(patch.object(sync.release, "upstream_json", side_effect=self.upstream_json))
+        self.enterContext(patch.object(sync.release.GitHub, "request", return_value=[]))
+        self.enterContext(patch("urllib.request.urlopen", side_effect=AssertionError("同步测试禁止联网")))
+
+    def stable(self, sha):
+        # 只在用完即删除的上游模拟库中设置测试引用。
+        git("--git-dir", self.upstream, "update-ref", "refs/tags/" + self.tag, sha)
+        self.published = sha
+
+    def upstream_json(self, path):
+        if path in ("/releases/latest", "/releases/tags/" + self.tag):
+            return dict(tag_name=self.tag, draft=False, prerelease=False)
+        if path == "/git/ref/tags/" + self.tag:
+            return {"object": dict(type="commit", sha=self.published)}
+        raise AssertionError(path)
 
     def commit(self, path, text):
         path = Path(path)
@@ -63,10 +82,12 @@ class SyncTest(unittest.TestCase):
     def send(self, repo, branch):
         git("push", "-q", repo, "HEAD:refs/heads/" + branch)
 
-    def upstream_change(self, path="new.txt", text="upstream"):
+    def upstream_change(self, path="new.txt", text="upstream", *, released=True):
         git("switch", "-q", "master")
         sha = self.commit(path, text)
         self.send(self.upstream, "master")
+        if released:
+            self.stable(sha)
         git("switch", "-q", "custom")
         return sha
 
@@ -78,8 +99,10 @@ class SyncTest(unittest.TestCase):
 
     def run_step(self, action, **values):
         output = self.bundle.parent / (action + ".out")
+        output.write_text("", encoding="utf-8")
         env = {
-            **os.environ, "RETRIED": "", "RESOLUTION": "",
+            **os.environ, "RETRIED": "", "RESOLUTION": "", "VERIFY_ONLY": "false",
+            "UPSTREAM_TAG": self.tag, "UPSTREAM_SHA": self.published, "REVIEWED_SHA": "", "TARGET_TAG": "",
             "GITHUB_ACTIONS": "true", "GITHUB_REPOSITORY": "ly951002/OpenLogi",
             "GITHUB_REF": "refs/heads/custom", "GITHUB_SHA": self.custom,
             "GITHUB_WORKFLOW_REF": "ly951002/OpenLogi/.github/workflows/custom-sync.yml@refs/heads/custom",
@@ -92,12 +115,123 @@ class SyncTest(unittest.TestCase):
             return dict(line.split("=", 1) for line in output.read_text().splitlines())
         return {}
 
+    def test_ignore_development_commits_after_release(self):
+        head = self.upstream_change()
+        self.upstream_change("not-released.txt", released=False)
+        result = self.plan()
+        self.assertEqual(result.upstream, head)
+        self.assertEqual(self.tip("master"), head)
+        self.assertNotIn("not-released.txt", git("ls-tree", "--name-only", result.candidate))
+
+    def test_draft_beta_and_prerelease_never_advance_branches(self):
+        for draft, pre, tag in [(True, False, "v0.9.2"), (False, True, "v0.9.2"),
+                                (False, False, "v0.9.2-beta.1")]:
+            item = dict(draft=draft, prerelease=pre, tag_name=tag)
+            with patch.object(sync.release, "upstream_json", return_value=item):
+                self.assertEqual(self.run_step("plan"), {})
+        self.assertEqual(sync.tips(), (self.base, self.custom))
+        self.assertFalse(self.bundle.exists())
+
+    def test_no_latest_release_is_distinct_from_network_failure(self):
+        def missing(code):
+            return urllib.error.HTTPError("https://example.invalid", code, "test", {}, None)
+
+        with patch.object(sync.release, "upstream_json", side_effect=[missing(404), [
+                dict(draft=False, prerelease=True)]]):
+            self.assertEqual(self.run_step("plan"), {})
+        with patch.object(sync.release, "upstream_json", side_effect=missing(503)), self.assertRaises(urllib.error.HTTPError):
+            self.run_step("plan")
+        self.assertEqual(sync.tips(), (self.base, self.custom))
+
+    def test_existing_version_checks_feed_without_republishing_personal_changes(self):
+        self.upstream_change("beta.txt", released=False)
+        with patch.object(sync.release, "prepare") as prepare:
+            for repair in ("false", "true"):
+                prepare.return_value = dict(build="false", repair=repair)
+                outputs = self.run_step("plan")
+                self.assertEqual(outputs["repair"], repair)
+                self.assertNotIn("validate", outputs)
+                self.assertEqual(outputs["candidate"], self.custom)
+            prepare.return_value = dict(build="true", repair="false")
+            self.assertEqual(self.run_step("plan")["validate"], "true")
+        self.assertEqual(sync.tips(), (self.base, self.custom))
+        self.assertFalse(self.bundle.exists())
+        with patch.object(sync.release, "GitHub") as api:
+            self.run_step("next", CANDIDATE=self.custom, REPAIR="true", RETRY="false")
+            self.assertTrue(api.return_value.request.call_args.args[2]["inputs"]["repair_only"])
+
+    def test_retarget_during_fetch_validation_and_dispatch(self):
+        head = self.upstream_change()
+        self.published = self.base
+        with self.assertRaisesRegex(RuntimeError, "发布记录不一致"):
+            self.plan()
+        self.assertEqual(sync.tips(), (self.base, self.custom))
+        self.published = head
+        result = self.plan()
+        self.published = self.base
+        with self.assertRaisesRegex(RuntimeError, "标签发生变化"):
+            sync.promote(result)
+        self.assertEqual(self.tip(), self.custom)
+        api = Mock()
+        with self.assertRaisesRegex(RuntimeError, "标签发生变化"):
+            sync.follow_up(api, False, result)
+        api.request.assert_not_called()
+
+    def test_retarget_of_already_published_version_stops_before_fast_forward(self):
+        self.upstream_change()
+        old = sync.release.Plan(self.custom, self.base, self.tag)
+        item = dict(tag_name=old.tag, draft=False, target_commitish=self.custom, body=old.marker(self.custom))
+        with patch.object(sync.release.GitHub, "request", return_value=[item]), self.assertRaises(RuntimeError):
+            self.plan()
+        self.assertEqual(sync.tips(), (self.base, self.custom))
+
+    def test_sensitive_script_review_only_allows_preview_of_exact_commit(self):
+        head = self.upstream_change(".github/scripts/custom-release/release.py")
+        with self.assertRaisesRegex(RuntimeError, "人工审查"):
+            self.plan()
+        with self.assertRaisesRegex(RuntimeError, "只验证"):
+            sync.plan(self.custom, self.bundle, "", reviewed=head)
+        with self.assertRaisesRegex(RuntimeError, "审查记录"):
+            sync.plan(self.custom, self.bundle, "", preview=True, reviewed=self.base)
+        result = sync.plan(self.custom, self.bundle, "", preview=True, requested=self.tag, reviewed=head)
+        self.assertEqual(result.upstream, head)
+        self.assertEqual(sync.tips(), (self.base, self.custom))
+
+    def test_tag_version_mismatch_stops_before_master_moves(self):
+        self.upstream_change("Cargo.toml", '[workspace.package]\nversion = "0.10.0"\n')
+        with self.assertRaisesRegex(RuntimeError, "工作区版本不一致"):
+            self.plan()
+        self.assertEqual(sync.tips(), (self.base, self.custom))
+
+    def test_preview_in_fresh_checkout_cannot_write_or_dispatch(self):
+        head = self.upstream_change()
+        before = git("--git-dir", self.fork, "show-ref")
+        options = dict(GITHUB_EVENT_NAME="workflow_dispatch", VERIFY_ONLY="true")
+        outputs = self.run_step("plan", **options)
+        self.assertEqual(outputs["validate"], "true")
+        self.assertEqual(outputs["tag"], self.tag)
+        self.assertEqual(outputs["upstream"], head)
+        self.assertTrue(self.bundle.with_name("candidate.diff").is_file())
+        git("clone", "-q", "--no-local", self.fork, "../preview")
+        with contextlib.chdir("../preview"):
+            git("switch", "-q", "--detach", self.custom)
+            options["CANDIDATE"] = outputs["candidate"]
+            self.run_step("checkout", **options)
+            self.assertEqual(git("rev-parse", "HEAD"), outputs["candidate"])
+            self.assertEqual(Path("new.txt").read_text(), "upstream")
+            with patch.object(sync.release, "GitHub") as api:
+                for job in ("promote", "next"):
+                    with self.assertRaisesRegex(RuntimeError, "只验证"):
+                        self.run_step(job, **options)
+                api.assert_not_called()
+        self.assertEqual(git("--git-dir", self.fork, "show-ref"), before)
+
     def test_validate_exact_merge_in_fresh_checkout_before_advancing(self):
         head = self.upstream_change()
         outputs = self.run_step("plan")
         self.assertEqual(outputs["validate"], "true")
         self.assertEqual(outputs["upstream"], head)
-        result = sync.Snapshot(self.custom, head, outputs["candidate"])
+        result = sync.Snapshot(self.custom, head, outputs["candidate"], self.tag)
         self.assertEqual(self.tip("master"), head)
         self.assertEqual(self.tip(), self.custom)
         self.assertEqual(git("rev-parse", "HEAD"), self.custom)
@@ -122,17 +256,18 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(git("--git-dir", self.fork, "branch", "--list", "sync/*"), "")
         self.assertEqual(git("--git-dir", self.upstream, "branch", "--list", "custom"), "")
 
-    def test_no_upstream_changes_preserves_personal_commit_for_release(self):
+    def test_dispatch_pins_both_commits_and_version(self):
         result = self.plan()
         self.assertEqual(result.candidate, self.custom)
         self.assertFalse(self.bundle.exists())
         self.assertEqual(self.tip(), self.custom)
         self.assertEqual(self.tip("master"), self.base)
         api = Mock()
-        sync.follow_up(api, False, result.candidate)
+        sync.follow_up(api, False, result)
         api.request.assert_called_once_with(
             "POST", "/actions/workflows/custom-windows-release.yml/dispatches",
-            {"ref": "custom", "inputs": {"publish": True, "expected_sha": self.custom}})
+            {"ref": "custom", "inputs": {"publish": True, "expected_sha": self.custom,
+             "expected_upstream_sha": self.base, "expected_version": "0.9.1", "repair_only": False}})
 
     def test_separate_lines_merge_and_unchanged_second_run_creates_nothing(self):
         self.upstream_change("mouse.txt", "original\n1\n2\n3\n4\n5\nupstream\n")
@@ -150,6 +285,7 @@ class SyncTest(unittest.TestCase):
         git("switch", "-q", "--detach", self.base)
         head = self.commit("new.txt", "new")
         self.send(self.upstream, "master")
+        self.stable(head)
         git("switch", "-q", "custom")
         with self.assertRaisesRegex(RuntimeError, "快进"):
             self.plan()
@@ -195,7 +331,7 @@ class SyncTest(unittest.TestCase):
             sync.promote(result)
         api = Mock()
         with self.assertRaises(sync.Moved):
-            sync.follow_up(api, False, result.candidate)
+            sync.follow_up(api, False, result)
         api.request.assert_not_called()
         self.assertEqual(self.tip(), newer)
         with self.assertRaises(sync.Moved):
@@ -210,7 +346,7 @@ class SyncTest(unittest.TestCase):
             sync.follow_up(api, True, None)
         api.request.assert_called_once_with(
             "POST", "/actions/workflows/custom-sync.yml/dispatches",
-            {"ref": "custom", "inputs": {"retried": True}})
+            {"ref": "custom", "inputs": {"retried": True, "verify_only": False}})
         for env in ({"RETRIED": "true"}, {"RESOLUTION": "sync/manual"}):
             with patch("os.getenv", side_effect=env.get), self.assertRaises(RuntimeError):
                 sync.follow_up(api, True, None)
@@ -248,7 +384,7 @@ class SyncTest(unittest.TestCase):
             self.run_step("next", CANDIDATE=result.candidate, RETRY=outputs["retry"])
             api.return_value.request.assert_called_once_with(
                 "POST", "/actions/workflows/custom-sync.yml/dispatches",
-                {"ref": "custom", "inputs": {"retried": True}})
+                {"ref": "custom", "inputs": {"retried": True, "verify_only": False}})
         self.assertEqual(self.tip(), newer)
 
     def test_upstream_workflow_changes_require_review(self):

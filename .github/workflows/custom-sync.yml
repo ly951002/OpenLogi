@@ -6,6 +6,16 @@ on:
     - cron: '17 20 * * *'
   workflow_dispatch:
     inputs:
+      verify_only:
+        description: Verify and package without updating branches or publishing
+        type: boolean
+        default: true
+      target_tag:
+        description: Optional stable tag to rehearse in verification mode
+        type: string
+      reviewed_sha:
+        description: Full reviewed upstream SHA for a verification-only run with workflow changes
+        type: string
       resolution:
         description: Reviewed sync/* branch containing both current tips, if needed
         type: string
@@ -22,6 +32,9 @@ concurrency:
 
 permissions:
   contents: read
+
+env:
+  VERIFY_ONLY: ${{ inputs.verify_only }}
 
 jobs:
   tests:
@@ -42,8 +55,11 @@ jobs:
       contents: write
     outputs:
       upstream: ${{ steps.plan.outputs.upstream }}
+      tag: ${{ steps.plan.outputs.tag }}
+      version: ${{ steps.plan.outputs.version }}
       candidate: ${{ steps.plan.outputs.candidate }}
       validate: ${{ steps.plan.outputs.validate }}
+      repair: ${{ steps.plan.outputs.repair }}
       retry: ${{ steps.plan.outputs.retry }}
       bundle: ${{ steps.bundle.outputs.artifact-id }}
     steps:
@@ -52,10 +68,19 @@ jobs:
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
-      - name: Fast-forward fork master and prepare exact merge
+          persist-credentials: ${{ !inputs.verify_only }}
+      - name: Install Minisign to check an existing public feed
+        if: ${{ !inputs.verify_only }}
+        run: sudo apt-get update && sudo apt-get install -y minisign
+      - name: Resolve the official release and prepare the exact merge
         id: plan
         env:
           RESOLUTION: ${{ inputs.resolution }}
+          TARGET_TAG: ${{ inputs.target_tag }}
+          REVIEWED_SHA: ${{ inputs.reviewed_sha }}
+          GH_TOKEN: ${{ !inputs.verify_only && github.token || '' }}
+          OPENLOGI_UPDATE_BASE_URL: ${{ vars.CUSTOM_PAGES_BASE_URL }}
+          OPENLOGI_UPDATE_MINISIGN_PUBLIC_KEY: ${{ vars.CUSTOM_MINISIGN_PUBLIC_KEY }}
           GIT_AUTHOR_NAME: github-actions[bot]
           GIT_AUTHOR_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
           GIT_COMMITTER_NAME: github-actions[bot]
@@ -66,7 +91,9 @@ jobs:
         id: bundle
         with:
           name: sync-${{ steps.plan.outputs.candidate }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/candidate.bundle
+          path: |
+            ${{ runner.temp }}/candidate.bundle
+            ${{ runner.temp }}/candidate.diff
           if-no-files-found: error
           retention-days: 14
 
@@ -93,6 +120,7 @@ jobs:
       - name: Check out the exact candidate without write credentials
         env:
           UPSTREAM_SHA: ${{ needs.plan.outputs.upstream }}
+          UPSTREAM_TAG: ${{ needs.plan.outputs.tag }}
           CANDIDATE: ${{ needs.plan.outputs.candidate }}
         run: python .github/scripts/custom-release/sync_upstream.py checkout
       - uses: crate-ci/typos@8a48f81b6c64dcfea44b3633223084c4be58ac5f
@@ -118,13 +146,33 @@ jobs:
       - name: Verify Windows workspace and build application binaries
         if: runner.os == 'Windows'
         shell: pwsh
+        env:
+          BASE_SHA: ${{ needs.plan.outputs.upstream }}
+          EXPECTED_VERSION: ${{ needs.plan.outputs.version }}
+          OPENLOGI_UPDATE_BASE_URL: ${{ vars.CUSTOM_PAGES_BASE_URL }}
+          OPENLOGI_UPDATE_MINISIGN_PUBLIC_KEY: ${{ vars.CUSTOM_MINISIGN_PUBLIC_KEY }}
         run: |
           ./.github/scripts/custom-release/verify.ps1
-          cargo build --locked -p openlogi-desktop -p openlogi-overlay -p openlogi-agent -p openlogi
+          if ($env:VERIFY_ONLY -eq 'true') {
+            ./.github/scripts/custom-release/build.ps1
+            Get-Content dist/SHA256SUMS.txt >> $env:GITHUB_STEP_SUMMARY
+          } else {
+            cargo build --locked -p openlogi-desktop -p openlogi-overlay -p openlogi-agent -p openlogi
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
           "Windows automated checks only. Hardware and Typeless not tested." >> $env:GITHUB_STEP_SUMMARY
+      - uses: actions/upload-artifact@v7
+        if: runner.os == 'Windows' && inputs.verify_only
+        with:
+          name: preview-${{ needs.plan.outputs.tag }}-${{ needs.plan.outputs.candidate }}-${{ github.run_attempt }}
+          path: dist/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
 
   promote:
     needs: [plan, validate]
+    if: ${{ !inputs.verify_only && needs.validate.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -145,14 +193,15 @@ jobs:
         id: advance
         env:
           UPSTREAM_SHA: ${{ needs.plan.outputs.upstream }}
+          UPSTREAM_TAG: ${{ needs.plan.outputs.tag }}
           CANDIDATE: ${{ needs.plan.outputs.candidate }}
         run: python3 .github/scripts/custom-release/sync_upstream.py promote
 
   follow-up:
     needs: [plan, promote]
     if: >-
-      !cancelled() && needs.plan.result == 'success' &&
-      (needs.plan.outputs.retry == 'true' || needs.plan.outputs.validate == 'false' ||
+      !cancelled() && !inputs.verify_only && needs.plan.result == 'success' &&
+      (needs.plan.outputs.retry == 'true' || needs.plan.outputs.repair == 'true' ||
        needs.promote.result == 'success')
     runs-on: ubuntu-latest
     permissions:
@@ -169,30 +218,20 @@ jobs:
           RESOLUTION: ${{ inputs.resolution }}
           RETRIED: ${{ inputs.retried }}
           RETRY: ${{ needs.plan.outputs.retry == 'true' || needs.promote.outputs.retry == 'true' }}
+          REPAIR: ${{ needs.plan.outputs.repair }}
+          UPSTREAM_TAG: ${{ needs.plan.outputs.tag }}
+          UPSTREAM_SHA: ${{ needs.plan.outputs.upstream }}
           CANDIDATE: ${{ needs.plan.outputs.candidate }}
         run: python3 .github/scripts/custom-release/sync_upstream.py next
 
   notify:
     needs: [tests, plan, validate, promote, follow-up]
     if: failure() && github.repository == 'ly951002/OpenLogi' && github.ref == 'refs/heads/custom'
-    runs-on: ubuntu-latest
     permissions:
       issues: write
-    steps:
-      - name: Report failure and optionally notify the configured issue
-        env:
-          GH_TOKEN: ${{ github.token }}
-          ISSUE: ${{ vars.CUSTOM_SYNC_ISSUE }}
-          UPSTREAM: ${{ needs.plan.outputs.upstream }}
-          CANDIDATE: ${{ needs.plan.outputs.candidate }}
-          RESULTS: ${{ toJSON(needs) }}
-        run: |
-          url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT"
-          failed=$(jq -r 'to_entries | map(select(.value.result=="failure") | .key) | join(", ")' <<< "$RESULTS")
-          echo "::error::Custom sync failed in $failed. See $url"
-          printf 'Custom sync failed in %s. [Run log](%s)\n\nCustom %s · upstream %s · candidate %s\n' \
-            "$failed" "$url" "$GITHUB_SHA" "${UPSTREAM:-see log}" "${CANDIDATE:-none}" >> "$GITHUB_STEP_SUMMARY"
-          if [[ -n "$ISSUE" ]]; then
-            [[ "$ISSUE" =~ ^[1-9][0-9]*$ ]]
-            gh issue comment "$ISSUE" --repo "$GITHUB_REPOSITORY" --body-file "$GITHUB_STEP_SUMMARY"
-          fi
+    uses: ./.github/workflows/custom-failure.yml
+    with:
+      results: ${{ toJSON(needs) }}
+      upstream: ${{ needs.plan.outputs.upstream }}
+      candidate: ${{ needs.plan.outputs.candidate }}
+      notify_issue: ${{ !inputs.verify_only }}
