@@ -1,0 +1,68 @@
+name: Check Codex API access
+
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    if: >-
+      github.repository == 'ly951002/OpenLogi' && github.ref == 'refs/heads/custom' &&
+      vars.CUSTOM_CODEX_PREVIEW == 'true' && github.run_attempt == '1'
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    environment: custom-codex-preview
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+          sparse-checkout: .github/scripts/custom-release
+      - name: Check reviewed files
+        env:
+          REVIEWED_COMMIT: ${{ vars.CUSTOM_REVIEWED_COMMIT }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import sys
+          sys.path.insert(0, ".github/scripts/custom-release")
+          import release
+          release.require_review(os.environ["GITHUB_SHA"], os.environ["REVIEWED_COMMIT"])
+          PY
+      - name: Verify one small response without sending source code
+        working-directory: .github/scripts/custom-release
+        timeout-minutes: 2
+        env:
+          OPENAI_API_KEY: ${{ secrets.CUSTOM_CODEX_API_KEY }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import urllib.error
+          import repair
+
+          # 使用与修复任务相同的请求和解析逻辑，只发送固定的测试文本。
+          repair.MAX_OUTPUT_TOKENS = 512
+          sample = {"before": "A", "after": "B", "cause": "test", "retest": "OK"}
+          try:
+              answer = repair.ask("Return exactly this JSON object: " + json.dumps(sample),
+                                  os.environ["OPENAI_API_KEY"])
+          except urllib.error.HTTPError as error:
+              # 只公开已知的错误类别，不打印可能包含凭据或账户信息的响应正文。
+              try:
+                  code = json.loads(error.read()).get("error", {}).get("code")
+              except (ValueError, AttributeError):
+                  code = None
+              if code not in ("invalid_api_key", "insufficient_quota", "model_not_found",
+                              "rate_limit_exceeded", "unsupported_parameter", "unsupported_value",
+                              "invalid_request_error", "billing_hard_limit_reached"):
+                  code = "request_failed"
+              raise SystemExit(f"HTTP {error.code} ({code})") from None
+          except Exception as error:
+              raise SystemExit(type(error).__name__) from None
+          if answer != sample:
+              raise SystemExit("Authenticated, but unexpected test response")
+          print("Codex API response and JSON format verified")
+          PY

@@ -15,8 +15,9 @@ RECORDER = "crates/openlogi-desktop/src/features/binding_editor/shortcut_recorde
 ALT_TEST = "features::binding_editor::shortcut_recorder::windows::tests::captures_both_sides_alone_and_in_chords"
 SOURCES = (RECORDER, "crates/openlogi-core/src/binding/modifiers.rs",
            "crates/openlogi-desktop/src/features/binding_editor/shortcut_recorder.rs")
-MAX_INPUT_BYTES = 24000
-MAX_OUTPUT_TOKENS = 4096
+MODEL = "gpt-6.3-astra"
+MAX_INPUT_BYTES = 6000
+MAX_OUTPUT_TOKENS = 1280
 MAX_USD = 0.11
 MARKERS = re.compile(r"^(?:<{7}|\|{7}|={7}|>{7})", re.M)
 UNSAFE = re.compile(r"#|/\*|\*/|//|\b(?:unsafe|extern|test|assert\w*|panic|include\w*|allow|expect|ignore|cfg|"
@@ -55,7 +56,7 @@ def reserve(api, custom, upstream, run, attempt):
 
 
 def estimate(inputs, outputs):
-    return (inputs * 1.75 + outputs * 14) / 1_000_000
+    return (inputs * 8 + outputs * 40) / 1_000_000
 
 
 def ask(prompt, key):
@@ -63,7 +64,7 @@ def ask(prompt, key):
     if (not key or len(prompt.encode()) > MAX_INPUT_BYTES
             or estimate(len(prompt.encode()) + 512, MAX_OUTPUT_TOKENS) > MAX_USD):
         raise ValueError("缺少 API 密钥或输入超过预算")
-    body = {"model": "gpt-5.3-codex", "input": prompt, "store": False,
+    body = {"model": MODEL, "input": prompt, "store": False,
             "max_output_tokens": MAX_OUTPUT_TOKENS, "reasoning": {"effort": "low"},
             "text": {"format": {"type": "json_object"}}}
     request = urllib.request.Request("https://api.openai.com/v1/responses", json.dumps(body).encode(),
@@ -72,7 +73,7 @@ def ask(prompt, key):
         data = json.load(response)
     usage = data["usage"]
     cost = estimate(usage["input_tokens"], usage["output_tokens"])
-    sync.record(f"模型用量 {usage['input_tokens']} / {usage['output_tokens']} tokens，估算 {cost:.5f} USD")
+    sync.record(f"{MODEL} 输入 {usage['input_tokens']} token，输出 {usage['output_tokens']} token，估算 {cost:.5f} USD")
     if data["status"] != "completed" or cost > MAX_USD:
         raise RuntimeError("模型输出不完整或超过费用上限")
     message, = [c["text"] for m in data["output"] if m["type"] == "message"

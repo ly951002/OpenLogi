@@ -63,7 +63,8 @@
 提交 `8f2af2cb` 增加[修复任务](../../.github/workflows/custom-repair.yml)、[共用验证任务](../../.github/workflows/custom-validate.yml)和[修复脚本](../../.github/scripts/custom-release/repair.py)。试验仅允许手动只验证模式。成功也不会调度签名、合入分支或发布。
 
 - 评估[官方 Action](https://learn.chatgpt.com/docs/github-action)后，为限制单次请求的输入、输出和工具权限，试验采用 [Responses API](https://developers.openai.com/api/reference/resources/responses/methods/create) 调用 Codex。模型只接收经过筛选的源码片段、错误类别、必要的接口说明及第二次尝试所需的前次差异，返回一项 JSON 修改建议、原因和复测建议。不开启工具，不上传整份运行日志。
-- 暂选 [gpt-5.3-codex](https://developers.openai.com/api/docs/models/gpt-5.3-codex)。每次最多 24,000 输入字节和 4,096 输出 token，网络超时 90 秒，调用步骤限时 2 分钟。按每百万输入和输出 token 分别 1.75 和 14 美元估算，每次上限 0.11 美元。费用按用量估算，不能代替服务端账单控制。启用前重新核对价格。
+- 使用 [GPT-6.3 Astra](https://developers.openai.com/api/docs/models/gpt-6.3-astra)。每次最多 6,000 输入字节和 1,280 输出 token，网络超时 90 秒，调用步骤限时 2 分钟。按每百万输入和输出 token 分别 8 和 40 美元估算，每次上限 0.11 美元。费用按用量估算，不能代替服务端账单控制。
+- [密钥检查](../../.github/workflows/custom-codex-check.yml)仅允许手动从 `custom` 运行。它使用同一模型和请求函数，发送一次固定 JSON 示例，输出上限为 512 token。检查不发送源码，不占用修复次数，不签名或发布。
 - 首次试用前，在仅允许 `custom` 的独立环境 `custom-codex-preview` 配置 `CUSTOM_CODEX_API_KEY`，设置仓库变量 `CUSTOM_CODEX_PREVIEW=true`，手动勾选 `verify_only` 和 `try_repair`。关闭变量后恢复原来的失败停止行为。不要将密钥放入源码、日志、输入框或运行附件。
 - 可信准备任务使用 [GitHub 提交状态](https://docs.github.com/en/rest/commits/statuses)记录次数。状态名称包含上游完整提交号，状态附在 `custom` 起点。状态成功只表示已登记这次尝试。第二次仅允许在同一次运行内、首次独立验证仍报可修复错误时执行。取消、超时、服务错误和越权均停止。模型任务没有写权限。验证任务没有模型密钥和签名私钥。
 - 试验只允许修饰键和录制相关文件中的单处普通表达式修改，以及更新器旧错误事件的参数适配。多文件冲突、测试、签名、权限、下载来源和版本规则交给人工处理。程序只对允许的文件生成 Git 对象，复查实际差异、双方历史、上游标签和两个分支。修复结果还需通过独立的 Windows 测试、打包及 Linux 检查。
