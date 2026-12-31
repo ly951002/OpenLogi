@@ -334,6 +334,35 @@ class ReleaseTest(unittest.TestCase):
                 with patch.dict(os.environ, {key: value}), self.assertRaises(RuntimeError):
                     r.check_context(self.plan)
 
+    def test_signing_checks_build_identity_and_independent_checksum(self):
+        for name in self.plan.signed_files:
+            (self.folder / name).unlink()
+        r.write_checksums(self.plan, self.folder)
+        env = dict(BUILD_ARTIFACT="17", GITHUB_RUN_ID="8", GITHUB_RUN_ATTEMPT="2",
+                   BUILD_SUMS=r.digest(self.folder / r.SUMS))
+        artifact = dict(id=17, name=self.plan.stem + "-2", expired=False,
+                        workflow_run=dict(id=8, head_sha=self.plan.sha, head_branch="custom"))
+        with patch.dict(os.environ, env), patch.object(self.api, "request", return_value=artifact):
+            r.verify_build(self.plan, self.folder, self.api)
+            for key, value in [("id", 7), ("name", "other"), ("expired", True),
+                               ("workflow_run", dict(artifact["workflow_run"], head_sha="c" * 40)),
+                               ("workflow_run", dict(artifact["workflow_run"], head_branch="master"))]:
+                with patch.dict(artifact, {key: value}), self.assertRaises(RuntimeError):
+                    r.verify_build(self.plan, self.folder, self.api)
+            (self.folder / self.plan.packages[0]).write_bytes(b"changed")
+            r.write_checksums(self.plan, self.folder)
+            with self.assertRaisesRegex(RuntimeError, "摘要"):
+                r.verify_build(self.plan, self.folder, self.api)
+
+    def test_unreviewed_signing_code_is_rejected(self):
+        trusted = "d" * 40
+        with patch.object(r, "git", side_effect=[trusted, ""]):
+            r.require_review(self.plan.sha, trusted)
+        with patch.object(r, "git", side_effect=[trusted, ".github/workflows/custom-sync.yml"]), self.assertRaises(RuntimeError):
+            r.require_review(self.plan.sha, trusted)
+        with self.assertRaises(RuntimeError):
+            r.require_review(self.plan.sha, "")
+
     def test_rebuilt_files_replace_only_the_matching_draft(self):
         self.api.fail_at = 2
         with self.assertRaises(RuntimeError):

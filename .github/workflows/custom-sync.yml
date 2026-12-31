@@ -38,7 +38,9 @@ env:
 
 jobs:
   tests:
-    if: github.repository == 'ly951002/OpenLogi' && github.ref == 'refs/heads/custom'
+    if: >-
+      github.repository == 'ly951002/OpenLogi' && github.ref == 'refs/heads/custom' &&
+      (github.event_name != 'schedule' || vars.CUSTOM_DAILY_SYNC == 'true')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -214,6 +216,7 @@ jobs:
           persist-credentials: false
       - name: Retry once on a new tip or dispatch the pinned release
         env:
+          AUTO_PUBLISH: ${{ vars.CUSTOM_AUTO_PUBLISH }}
           GH_TOKEN: ${{ github.token }}
           RESOLUTION: ${{ inputs.resolution }}
           RETRIED: ${{ inputs.retried }}

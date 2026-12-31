@@ -101,7 +101,7 @@ class SyncTest(unittest.TestCase):
         output = self.bundle.parent / (action + ".out")
         output.write_text("", encoding="utf-8")
         env = {
-            **os.environ, "RETRIED": "", "RESOLUTION": "", "VERIFY_ONLY": "false",
+            **os.environ, "RETRIED": "", "RESOLUTION": "", "VERIFY_ONLY": "false", "AUTO_PUBLISH": "true",
             "UPSTREAM_TAG": self.tag, "UPSTREAM_SHA": self.published, "REVIEWED_SHA": "", "TARGET_TAG": "",
             "GITHUB_ACTIONS": "true", "GITHUB_REPOSITORY": "ly951002/OpenLogi",
             "GITHUB_REF": "refs/heads/custom", "GITHUB_SHA": self.custom,
@@ -257,6 +257,9 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(git("--git-dir", self.upstream, "branch", "--list", "custom"), "")
 
     def test_dispatch_pins_both_commits_and_version(self):
+        with patch.object(sync.release, "GitHub") as api:
+            self.run_step("next", CANDIDATE=self.custom, AUTO_PUBLISH="false")
+            api.assert_not_called()
         result = self.plan()
         self.assertEqual(result.candidate, self.custom)
         self.assertFalse(self.bundle.exists())

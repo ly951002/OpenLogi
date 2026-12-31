@@ -189,7 +189,7 @@ def plan(trigger, bundle, resolution, *, preview=False, requested="", reviewed="
         existing = release.find_release(release.Plan(custom, upstream, tag), release.GitHub())
         if existing:
             raise RuntimeError("该版本已有发布记录，但 custom 缺少对应上游提交")
-    sensitive = (".github/workflows", ".github/actions", ".github/scripts/custom-release")
+    sensitive = release.REVIEW_PATHS
     if master != upstream:
         changes = text("diff", "--name-only", master, upstream, "--", *sensitive)
         if changes:
@@ -291,6 +291,9 @@ def main():
     if preview and action in ("next", "promote"):
         raise RuntimeError("只验证模式禁止修改分支或调度发布")
     if action == "next":
+        if os.getenv("AUTO_PUBLISH") != "true" and os.getenv("RETRY") != "true":
+            record("自动发布已暂停，未调度签名、发布或部署")
+            return
         api = release.GitHub()
         try:
             retry = os.getenv("RETRY") == "true"

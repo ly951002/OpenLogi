@@ -20,6 +20,29 @@ REPO = "ly951002/OpenLogi"
 BASE_URL = "https://ly951002.github.io/OpenLogi"
 MANIFEST = "latest.json"
 SUMS = "SHA256SUMS.txt"
+REVIEW_PATHS = (".github/workflows", ".github/actions", ".github/scripts/custom-release",
+                "packaging/windows", "crates/openlogi-desktop/src/platform/updater",
+                "crates/openlogi-core/src/update_feed.rs", "crates/openlogi-core/src/brand.rs")
+
+
+def require_review(sha, trusted):
+    if not re.fullmatch("[0-9a-f]{40}", trusted) or git("merge-base", trusted, sha) != trusted:
+        raise RuntimeError("缺少经过人工审查的签名基准提交")
+    if git("diff", "--no-renames", "--name-only", trusted, sha, "--", *REVIEW_PATHS):
+        raise RuntimeError("工作流、打包或更新代码已变化，需要重新审查")
+
+
+def verify_build(plan, folder, api):
+    artifact_id = int(os.environ["BUILD_ARTIFACT"])
+    item = api.request("GET", f"/actions/artifacts/{artifact_id}")
+    run = item["workflow_run"]
+    if (item["id"] != artifact_id or item["expired"]
+            or item["name"] != plan.stem + "-" + os.environ["GITHUB_RUN_ATTEMPT"]
+            or run["id"] != int(os.environ["GITHUB_RUN_ID"])
+            or run["head_sha"] != plan.sha or run["head_branch"] != "custom"):
+        raise RuntimeError("附件与本次构建或提交不符")
+    if verify_files(plan, folder, signed=False)[SUMS] != os.environ["BUILD_SUMS"]:
+        raise RuntimeError("附件摘要与构建任务记录不同")
 
 
 def version(tag):
@@ -450,7 +473,7 @@ def prepare(plan, api, publishing):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=["plan", "prepare", "checksum", "sign", "publish", "feed", "confirm"])
+    parser.add_argument("action", choices=["plan", "prepare", "checksum", "authorize", "sign", "publish", "feed", "confirm"])
     parser.add_argument("--folder", type=Path, default=Path("dist"))
     args = parser.parse_args()
     publishing = os.environ.get("PUBLISH_REQUESTED") == "true"
@@ -463,15 +486,26 @@ def main():
     expected_base = os.environ.get("BASE_SHA")
     pinned = expected_base if args.action in ("plan", "checksum", "sign") else None
     plan = Plan.checkout(pinned_base=pinned, publishing=publishing)
-    if public_action and expected_base != plan.base:
+    if (public_action or args.action == "authorize") and expected_base != plan.base:
         raise RuntimeError("构建与发布的上游正式标签不一致")
     if args.action == "checksum":
         write_checksums(plan, args.folder)
         verify_files(plan, args.folder, signed=False)
         return
-    if args.action == "sign":
+    if args.action in ("authorize", "sign"):
         if os.environ.get("GITHUB_ACTIONS") == "true":
             check_context(plan)
+            require_review(plan.sha, os.getenv("REVIEWED_COMMIT", ""))
+        if args.action == "authorize":
+            api = GitHub()
+            if publishing:
+                check_refs(plan, api)
+            elif api.request("GET", "/git/ref/heads/custom")["object"]["sha"] != plan.sha:
+                raise RuntimeError("待验证的签名提交已过期")
+            verify_build(plan, args.folder, api)
+            return
+        if os.getenv("GITHUB_ACTIONS") == "true" and digest(args.folder / SUMS) != os.environ["BUILD_SUMS"]:
+            raise RuntimeError("签名前摘要发生变化")
         sign(plan, args.folder)
         return
     outputs = {"version": plan.version, "stem": plan.stem, "sha": plan.sha,
@@ -491,6 +525,8 @@ def main():
         feed(plan, api, Path("site"))
         return
     if args.action == "prepare":
+        if publishing or os.getenv("VERIFY_SIGNING") == "true":
+            require_review(plan.sha, os.getenv("REVIEWED_COMMIT", ""))
         outputs.update(prepare(plan, api, publishing))
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as stream:
             for key, value in outputs.items():

@@ -40,6 +40,8 @@ permissions:
 
 # 只有在仓库中明确指定自有 Pages 地址和公钥后，才能生成可更新的版本。
 env:
+  REVIEWED_COMMIT: ${{ vars.CUSTOM_REVIEWED_COMMIT }}
+  VERIFY_SIGNING: ${{ inputs.verify_signing }}
   EXPECTED_SHA: ${{ inputs.expected_sha }}
   EXPECTED_UPSTREAM_SHA: ${{ inputs.expected_upstream_sha }}
   EXPECTED_UPSTREAM_VERSION: ${{ inputs.expected_version }}
@@ -51,7 +53,9 @@ env:
 
 jobs:
   prepare:
-    if: github.repository == 'ly951002/OpenLogi' && github.ref == 'refs/heads/custom'
+    if: >-
+      github.repository == 'ly951002/OpenLogi' && github.ref == 'refs/heads/custom' &&
+      (github.actor != 'github-actions[bot]' || !inputs.publish || vars.CUSTOM_AUTO_PUBLISH == 'true')
     runs-on: ubuntu-latest
     outputs:
       publish: ${{ steps.plan.outputs.publish }}
@@ -83,6 +87,7 @@ jobs:
     timeout-minutes: 120
     outputs:
       artifact: ${{ steps.packages.outputs.artifact-id }}
+      sums: ${{ steps.bundle.outputs.sums }}
       build_date: ${{ steps.bundle.outputs.build_date }}
     env:
       BASE_SHA: ${{ needs.prepare.outputs.base }}
@@ -114,6 +119,7 @@ jobs:
           EXPECTED_VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           ./.github/scripts/custom-release/build.ps1
+          "sums=$((Get-FileHash dist/SHA256SUMS.txt).Hash.ToLowerInvariant())" >> $env:GITHUB_OUTPUT
           "build_date=$([datetime]::UtcNow.ToString('yyyy-MM-dd'))" >> $env:GITHUB_OUTPUT
       - uses: actions/upload-artifact@v7
         id: packages
@@ -129,27 +135,43 @@ jobs:
     if: needs.prepare.outputs.publish == 'true' || inputs.verify_signing
     runs-on: ubuntu-latest
     environment: custom-signing
+    permissions:
+      contents: read
+      actions: read
+    env:
+      BASE_SHA: ${{ needs.prepare.outputs.base }}
+      BUILD_SUMS: ${{ needs.build.outputs.sums }}
+      BUILD_ARTIFACT: ${{ needs.build.outputs.artifact }}
     outputs:
       artifact: ${{ steps.signed.outputs.artifact-id }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/download-artifact@v8
+          sparse-checkout: |
+            /Cargo.toml
+          sparse-checkout-cone-mode: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           artifact-ids: ${{ needs.build.outputs.artifact }}
           merge-multiple: true
           path: dist
       - name: Install Minisign
         run: sudo apt-get update && sudo apt-get install -y minisign
+      - name: Check the reviewed script, branch tips and build provenance before signing
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$REVIEWED_COMMIT" =~ ^[0-9a-f]{40}$ ]]
+          git show "$REVIEWED_COMMIT:.github/scripts/custom-release/release.py" > "$RUNNER_TEMP/sign.py"
+          python3 -I "$RUNNER_TEMP/sign.py" authorize
       - name: Sign and verify MSI, ZIP and update manifest
         env:
-          BASE_SHA: ${{ needs.prepare.outputs.base }}
           OPENLOGI_UPDATE_MINISIGN_SECRET_KEY: ${{ secrets.CUSTOM_MINISIGN_SECRET_KEY }}
-        run: python3 .github/scripts/custom-release/release.py sign
-      - uses: actions/upload-artifact@v7
+        run: python3 -I "$RUNNER_TEMP/sign.py" sign
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         id: signed
         if: needs.prepare.outputs.publish == 'true'
         with:
