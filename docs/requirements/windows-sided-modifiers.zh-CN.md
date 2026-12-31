@@ -4,10 +4,18 @@
 
 ## 实施进度
 
-Windows 版已支持独立修饰键、左右位置识别和组合键录制。MX Master 4 后退键单击右 Alt 启停 Typeless 的 10 轮实测均通过。长按、其他键盘布局、设备重连和休眠恢复仍需实机验证。第 3、4 节中的定时同步、独立发布和自动更新尚未实施。
+Windows 版已支持独立修饰键、左右位置识别和组合键录制。MX Master 4 后退键单击右 Alt 启停 Typeless 的 10 轮实测均通过。长按、其他键盘布局、设备重连和休眠恢复仍需实机验证。
 
 - [第一阶段：Windows 模拟右 Alt 的对照测试](windows-right-alt-validation.zh-CN.md)
 - [第四阶段：MX Master 4 后退键启停 Typeless 的实测记录](windows-mouse-typeless-validation.zh-CN.md)
+
+第五至七阶段已在本地实现并验证，尚未在 GitHub 启用。各阶段记录区分本机实际执行的检查和模拟的外部操作。
+
+| 阶段与验证记录 | 本地已验证 | 尚待验证 |
+|---|---|---|
+| [第五阶段：独立发布](windows-custom-release.zh-CN.md) | Windows x64 编译、MSI 与 ZIP 内容核对、模拟发布 | GitHub 托管构建与公开下载 |
+| [第六阶段：自有更新源](windows-custom-updates.zh-CN.md) | 两个测试版本的签名、升级判断、暂存和重启前验签 | 正式签名、Pages 部署、MSI 覆盖升级和升级后实机复测 |
+| [第七阶段：同步上游](windows-custom-sync.zh-CN.md) | 临时仓库合并、并发修改、冲突恢复和发布调度模拟 | 远端定时触发、分支权限、失败通知和实际调度 |
 
 ## 1. 鼠标按键可以单独映射修饰键
 
@@ -81,11 +89,11 @@ GestureButton = { HoldShortcut = "RShift+Space" }
 
 - 按配置解析、Windows 按键输出、编辑器、自有更新源和发布流程分别提交，每项修改附带相应测试，便于单独检查或撤回。
 - 独立的新增功能可放在单独文件中。按键状态、释放逻辑和配置校验继续由现有模块统一管理，避免维护两套实现。更新地址和公钥优先使用项目已有的构建参数。
-- 定制同步、测试、构建和发布使用独立的 GitHub Actions 工作流，尽量沿用项目的构建命令。同步上游时检查工作流变更，避免触发上游的正式发布任务。
+- 定制同步、测试、构建和发布使用独立的 GitHub Actions 工作流，尽量沿用项目的构建命令。同步上游时检查工作流变更，避免触发上游的正式发布任务。上游修改工作流时暂停，先由维护者检查权限和触发方式。
 
 ### 3.3 定时同步与自动合并
 
-建议将 Fork 的默认分支设为 `custom`，在该分支维护定时任务。[GitHub Actions 的定时任务只在默认分支运行](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule)。这样可让 Fork 的 `master` 继续与上游一致。建议每天检查一次，保留手动执行入口，具体时间可调整。
+建议将 Fork 的默认分支设为 `custom`，在该分支维护定时任务。[GitHub Actions 的定时任务只在默认分支运行](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule)。这样可让 Fork 的 `master` 继续与上游一致。[定制同步工作流](../../.github/workflows/custom-sync.yml)默认北京时间每天 04:17 检查一次，保留手动入口。具体配置及失败恢复见[第七阶段说明](windows-custom-sync.zh-CN.md)。
 
 1. **确定本次同步范围。** 记录上游 `master`、Fork 的 `master` 和 `custom` 的提交号。同一时间只运行一次同步和发布流程，避免定时任务与手动任务相互覆盖。
 2. **同步主分支。** 若 Fork 的 `master` 已与上游一致，直接继续。若只落后于上游，则快进到本次记录的上游提交。无法快进时按第 3.4 节处理。
@@ -110,6 +118,8 @@ GestureButton = { HoldShortcut = "RShift+Space" }
 人工处理时，从记录的提交在临时分支复现合并，逐项核对双方修改。解决冲突后重新执行第 3.3 节的验证和分支检查，通过后才更新 `custom` 并继续发布。
 
 ### 3.5 独立 Release 文件
+
+[定制工作流](../../.github/workflows/custom-windows-release.yml)依次构建、签名、发布和验证 Windows 文件。公开附件验证通过后，才部署第 4.2 节的更新清单。
 
 - 在 [Fork 的 Releases 页面](https://github.com/ly951002/OpenLogi/releases)单独提供 Windows 定制版下载。文件名和发布说明应能明确区分定制版与上游官方版。
 - 首版建议同时提供 Windows x64 的 MSI 安装包和便携 ZIP。安装版支持自动更新，便携版可解压运行并手动替换。是否另行提供 ARM64 版本待定。
@@ -138,8 +148,8 @@ GestureButton = { HoldShortcut = "RShift+Space" }
 
 ### 4.3 与现有项目的衔接
 
-- [Windows 更新器](../../crates/openlogi-desktop/src/platform/updater.rs)已支持在构建时指定更新地址和公钥，当前选择 MSI 安装包。定制构建需配置 `OPENLOGI_UPDATE_BASE_URL` 和 `OPENLOGI_UPDATE_MINISIGN_PUBLIC_KEY`，并取消地址为空时使用官方服务的默认行为。
-- [现有清单生成工具](../../xtask/src/commands/release/latest_json.rs)要求提供 macOS 安装文件，[发行说明链接](../../xtask/src/support/update_feed.rs)也指向上游。定制发布应支持仅构建 Windows 版，生成与现有更新器兼容的清单并使用定制版链接。
+- [Windows 更新器](../../crates/openlogi-desktop/src/platform/updater.rs)按安装来源选择 MSI 或 ZIP。定制构建需配置 `OPENLOGI_UPDATE_BASE_URL` 和 `OPENLOGI_UPDATE_MINISIGN_PUBLIC_KEY`。缺少其中一项时拒绝更新。
+- [现有清单生成工具](../../xtask/src/commands/release/latest_json.rs)要求提供 macOS 安装文件，[发行说明链接](../../xtask/src/support/update_feed.rs)也指向上游。[定制发布脚本](../../.github/scripts/custom-release/release.py)为 Windows 单独生成稳定版清单及其签名，保留上游工具原有行为。
 
 ## 5. 验收标准
 
