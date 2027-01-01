@@ -4,8 +4,10 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail, ensure};
+use gpui::{App, Entity};
 use gpui_updater::{
-    Asset, DriverEvent, DriverEvents, ErrorKind, Release, UpdateDriver, UpdateError, Version,
+    Asset, DriverEvent, DriverEvents, ErrorKind, Release, UpdateDriver, UpdateError, UpdateStatus,
+    Updater, Version,
 };
 use minisign_verify::{PublicKey, Signature};
 use openlogi_core::brand::RELEASES_URL;
@@ -13,13 +15,15 @@ use openlogi_core::update_feed::UpdateChannel;
 use serde::Deserialize;
 use sha2::{Digest as _, Sha256};
 
-use super::UPDATE_BASE_URL;
 use crate::platform::installation::InstallationSource;
+use crate::state::AppState;
 
 mod pending;
 pub(crate) use pending::apply_pending;
 #[cfg(test)]
 mod tests;
+
+pub(super) const UPDATE_BASE_URL: &str = "https://ly951002.github.io/OpenLogi";
 
 const MAX_PACKAGE: u64 = 256 * 1024 * 1024;
 const MAX_FEED: u64 = 64 * 1024;
@@ -230,9 +234,36 @@ impl Driver {
             let _ = sender.try_send(request);
         }
     }
+}
 
-    pub(super) fn automatic_install(&self) {
-        self.send(Request::Automatic);
+/// 仅手动替换的 Windows 版本直接打开已验签清单中的 ZIP。
+pub(crate) fn portable_url(updater: &Updater) -> Option<&str> {
+    updater
+        .available()
+        .filter(|release| {
+            std::path::Path::new(&release.asset.name)
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
+        })
+        .map(|release| release.asset.url.as_str())
+}
+
+/// 只为已启用自动检查和安装的 MSI 用户安排后台安装。
+pub(super) fn observe_update(updater: &Entity<Updater>, cx: &mut App) {
+    let Some(settings) = AppState::try_read(cx).map(AppState::app_settings) else {
+        return;
+    };
+    let current = updater.read(cx);
+    if settings.auto_install_updates
+        && settings.check_for_updates
+        && matches!(current.status(), UpdateStatus::Available(_))
+        && portable_url(current).is_none()
+    {
+        updater.update(cx, |u, _| {
+            if let Some(driver) = u.driver_mut::<Driver>() {
+                driver.send(Request::Automatic);
+            }
+        });
     }
 }
 

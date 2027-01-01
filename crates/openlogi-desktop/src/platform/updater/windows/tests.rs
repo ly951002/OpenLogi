@@ -281,3 +281,19 @@ fn signed_release_from_disk() {
         );
     }
 }
+
+#[test]
+fn custom_windows_never_follows_upstream_or_beta() {
+    use super::super::{followed_channel, manifest_host};
+    let mut config = Config::ephemeral();
+    config.app_settings.update_channel = Some(UpdateChannel::Beta);
+    assert_eq!(
+        followed_channel(Some(&config.app_settings)),
+        UpdateChannel::Stable
+    );
+    assert_eq!(manifest_host().unwrap(), "ly951002.github.io");
+    assert_eq!(
+        openlogi_core::brand::RELEASES_URL,
+        "https://github.com/ly951002/OpenLogi/releases"
+    );
+}

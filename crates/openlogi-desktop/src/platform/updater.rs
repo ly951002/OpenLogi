@@ -2,7 +2,7 @@
 //!
 //! [`install`] builds the entity at GPUI startup and publishes it as a
 //! [`SharedUpdater`] global. Settings → Updates, the app menu and the consent
-//! prompt all drive that one entity and read the same [`UpdateStatus`] from
+//! prompt all drive that one entity and read the same [`gpui_updater::UpdateStatus`] from
 //! it, whichever backend runs it:
 //!
 //! - **Sparkle** ([`gpui_updater_sparkle`]) when the running bundle embeds
@@ -36,22 +36,21 @@
 //! into the config instead of being overwritten at the next launch.
 
 use gpui::{App, AppContext as _, Context, Entity, Global, Subscription};
+use gpui_updater::Updater;
 #[cfg(not(target_os = "windows"))]
-use gpui_updater::{EngineConfig, StaticManifestSource, Verification, Version};
-use gpui_updater::{UpdateStatus, Updater};
+use gpui_updater::{EngineConfig, StaticManifestSource, UpdateStatus, Verification, Version};
 #[cfg(target_os = "windows")]
 mod windows;
 use gpui_updater_sparkle::{SparkleDriver, SparkleOptions, StagedUpdatePolicy};
 use openlogi_core::config::AppSettings;
 use openlogi_core::update_feed::UpdateChannel;
 #[cfg(target_os = "windows")]
-pub(crate) use windows::apply_pending;
+pub(crate) use windows::{apply_pending, portable_url};
 
 use crate::state::AppState;
 
-// Windows 构建必须显式注入这个地址，不能继承官方更新源。
 #[cfg(target_os = "windows")]
-const UPDATE_BASE_URL: &str = "https://ly951002.github.io/OpenLogi";
+use windows::UPDATE_BASE_URL;
 #[cfg(not(target_os = "windows"))]
 const UPDATE_BASE_URL: &str = match option_env!("OPENLOGI_UPDATE_BASE_URL") {
     Some(url) if !url.is_empty() => url,
@@ -216,26 +215,23 @@ pub fn install(cx: &mut App, settings: &AppSettings) {
 
     // Reads the setting live, so toggling it at runtime — or a later manual
     // check — is honoured. Inert until the app state is up.
+    #[cfg(target_os = "windows")]
     let observer = cx.observe(&updater, |updater, cx| {
-        let Some(settings) = AppState::try_read(cx).map(AppState::app_settings) else {
+        windows::observe_update(&updater, cx);
+    });
+    #[cfg(not(target_os = "windows"))]
+    let observer = cx.observe(&updater, |updater, cx| {
+        let Some(auto_install) =
+            AppState::try_read(cx).map(|state| state.app_settings().auto_install_updates)
+        else {
             return;
         };
-        let auto_install = settings.auto_install_updates;
-        let current = updater.read(cx);
-        if !cfg!(target_os = "windows") && current.is_driver_backed() {
+        if updater.read(cx).is_driver_backed() {
             adopt_sparkle_auto_install(&updater, auto_install, cx);
-        } else if auto_install
-            && matches!(current.status(), UpdateStatus::Available(_))
-            && (!cfg!(target_os = "windows")
-                || (settings.check_for_updates && portable_url(current).is_none()))
-        {
-            #[cfg(target_os = "windows")]
-            updater.update(cx, |u, _| {
-                if let Some(driver) = u.driver_mut::<windows::Driver>() {
-                    driver.automatic_install();
-                }
-            });
-            #[cfg(not(target_os = "windows"))]
+        } else if auto_install && matches!(updater.read(cx).status(), UpdateStatus::Available(_)) {
+            // The engine found a newer version and the user opted into
+            // automatic install: download and stage it (applied on the next
+            // restart, never mid-session). Sparkle does this on its own.
             updater.update(cx, Updater::download_and_install);
         }
     });
@@ -245,19 +241,6 @@ pub fn install(cx: &mut App, settings: &AppSettings) {
         start_background_check(&updater, settings.auto_install_updates, cx);
     }
     cx.set_global(SharedUpdater(updater));
-}
-
-/// 仅手动替换的 Windows 版本直接打开已验签清单中的 ZIP。
-pub(crate) fn portable_url(updater: &Updater) -> Option<&str> {
-    updater
-        .available()
-        .filter(|release| {
-            cfg!(target_os = "windows")
-                && std::path::Path::new(&release.asset.name)
-                    .extension()
-                    .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
-        })
-        .map(|release| release.asset.url.as_str())
 }
 
 /// The shared updater entity, if [`install`] has run.
@@ -354,6 +337,7 @@ fn mirror_retained_auto_install(updater: &Entity<Updater>, cx: &mut App) {
 /// checkbox in Sparkle's update window. OpenLogi writes Sparkle's value only
 /// alongside the config ([`install`], [`set_auto_install_updates`]), so a
 /// difference can only have come from that checkbox.
+#[cfg(not(target_os = "windows"))]
 fn adopt_sparkle_auto_install(updater: &Entity<Updater>, configured: bool, cx: &mut App) {
     let chosen =
         with_sparkle(updater, cx, SparkleDriver::automatically_downloads_updates).flatten();
@@ -373,22 +357,6 @@ mod tests {
     use super::*;
     use crate::services::assets::AssetResolver;
     use crate::state::{ConfigPersistence, Sources};
-
-    #[cfg(target_os = "windows")]
-    #[test]
-    fn custom_windows_never_follows_upstream_or_beta() {
-        let mut config = Config::ephemeral();
-        config.app_settings.update_channel = Some(UpdateChannel::Beta);
-        assert_eq!(
-            followed_channel(Some(&config.app_settings)),
-            UpdateChannel::Stable
-        );
-        assert_eq!(manifest_host().unwrap(), "ly951002.github.io");
-        assert_eq!(
-            openlogi_core::brand::RELEASES_URL,
-            "https://github.com/ly951002/OpenLogi/releases"
-        );
-    }
 
     #[test]
     fn manifest_host_excludes_credentials_paths_and_queries() {

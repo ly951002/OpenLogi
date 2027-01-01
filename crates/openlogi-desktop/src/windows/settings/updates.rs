@@ -15,6 +15,8 @@ use gpui_kit::base::Link;
 use gpui_kit::component::ActiveTheme as _;
 use openlogi_core::update_feed::UpdateChannel;
 
+mod custom;
+
 /// The Updates page: a hero card with the running build, its update status, and
 /// the contextual check / install / restart action; the opt-in auto-check and
 /// auto-install switches and the update channel; installation ownership and
@@ -24,26 +26,20 @@ pub(super) fn updates_page(updater: Entity<Updater>, cx: &App) -> SettingPage {
         update_hero(&updater, cx)
     }));
 
-    let toggles = SettingGroup::new().item(
-        SettingItem::new(
-            tr!("app.check_for_updates_setting"),
-            SettingField::switch(
-                |cx| AppState::try_read(cx).is_some_and(|s| s.app_settings().check_for_updates),
-                |enabled, cx| {
-                    AppState::apply(cx, |state| state.commit_check_for_updates(enabled));
-                },
-            ),
+    let toggles = SettingGroup::new()
+        .item(
+            SettingItem::new(
+                tr!("app.check_for_updates_setting"),
+                SettingField::switch(
+                    |cx| AppState::try_read(cx).is_some_and(|s| s.app_settings().check_for_updates),
+                    |enabled, cx| {
+                        AppState::apply(cx, |state| state.commit_check_for_updates(enabled));
+                    },
+                ),
+            )
+            .description(tr!("app.update_check_frequency_description")),
         )
-        .description(tr!("app.update_check_frequency_description")),
-    );
-    let toggles = if cfg!(target_os = "windows")
-        && !matches!(
-            cx.try_global::<Installation>(),
-            Some(Installation::Detected(InstallationSource::WindowsMsi))
-        ) {
-        toggles
-    } else {
-        toggles.item(
+        .items(custom::allow_install(cx).then(|| {
             SettingItem::new(
                 tr!("updates.automatically_download_and_install"),
                 SettingField::switch(
@@ -54,20 +50,15 @@ pub(super) fn updates_page(updater: Entity<Updater>, cx: &App) -> SettingPage {
                     crate::platform::updater::set_auto_install_updates,
                 ),
             )
-            .description(tr!("updates.automatic_update_description")),
-        )
-    };
-    let toggles = if cfg!(target_os = "windows") {
-        toggles
-    } else {
-        toggles.item(
+            .description(tr!("updates.automatic_update_description"))
+        }))
+        .items((!cfg!(target_os = "windows")).then(|| {
             SettingItem::new(
                 tr!("updates.update_channel"),
                 SettingField::render(|_, _, cx| channel_segment(cx)),
             )
-            .description(tr!("updates.update_channel_description")),
-        )
-    };
+            .description(tr!("updates.update_channel_description"))
+        }));
 
     let source = SettingGroup::new()
         .item(SettingItem::new(
@@ -137,7 +128,38 @@ fn update_hero(updater: &Entity<Updater>, cx: &mut App) -> gpui::Div {
 
     let busy = status.is_busy();
 
-    let action = update_action(updater, &status, cx);
+    let action = {
+        let u = updater.clone();
+        match &status {
+            #[cfg(target_os = "windows")]
+            UpdateStatus::Available(_)
+                if let Some(url) = crate::platform::updater::portable_url(updater.read(cx)) =>
+            {
+                custom::download_zip(url)
+            }
+            UpdateStatus::Available(_) => Button::new("update-install")
+                .outline()
+                .label(tr!("updates.download_install"))
+                .on_click(move |_, _, cx| {
+                    u.update(cx, Updater::download_and_install);
+                }),
+            UpdateStatus::Staged(_) => Button::new("update-restart")
+                .outline()
+                .label(tr!("updates.restart_to_update"))
+                .on_click(move |_, _, cx| {
+                    #[cfg(target_os = "windows")]
+                    cx.restart();
+                    #[cfg(not(target_os = "windows"))]
+                    u.update(cx, Updater::restart);
+                }),
+            _ => Button::new("update-check")
+                .outline()
+                .label(tr!("updates.check_for_updates_action"))
+                .on_click(move |_, _, cx| {
+                    u.update(cx, Updater::check);
+                }),
+        }
+    };
 
     h_flex()
         .w_full()
@@ -164,13 +186,7 @@ fn update_hero(updater: &Entity<Updater>, cx: &mut App) -> gpui::Div {
                             h_flex()
                                 .items_center()
                                 .gap_2()
-                                .child(div().font_weight(FontWeight::SEMIBOLD).child(
-                                    if cfg!(target_os = "windows") {
-                                        concat!("OpenLogi Custom ", env!("CARGO_PKG_VERSION"))
-                                    } else {
-                                        concat!("OpenLogi ", env!("CARGO_PKG_VERSION"))
-                                    },
-                                ))
+                                .child(div().font_weight(FontWeight::SEMIBOLD).child(custom::BUILD))
                                 .children(pill.map(|tag| tag.small().rounded_full())),
                         )
                         .child(
@@ -183,44 +199,6 @@ fn update_hero(updater: &Entity<Updater>, cx: &mut App) -> gpui::Div {
                 ),
         )
         .child(div().flex_shrink_0().child(action.disabled(busy)))
-}
-
-fn update_action(updater: &Entity<Updater>, status: &UpdateStatus, cx: &App) -> Button {
-    let u = updater.clone();
-    match status {
-        UpdateStatus::Available(_)
-            if let Some(url) = crate::platform::updater::portable_url(updater.read(cx)) =>
-        {
-            let url = url.to_owned();
-            Button::new("update-zip")
-                .outline()
-                .label(tr!("updates.download_zip"))
-                .debug_selector(|| "update-zip".into())
-                .on_click(move |_, _, cx| cx.open_url(&url))
-        }
-        UpdateStatus::Available(_) => Button::new("update-install")
-            .outline()
-            .label(tr!("updates.download_install"))
-            .on_click(move |_, _, cx| {
-                u.update(cx, Updater::download_and_install);
-            }),
-        UpdateStatus::Staged(_) => Button::new("update-restart")
-            .outline()
-            .label(tr!("updates.restart_to_update"))
-            .on_click(move |_, _, cx| {
-                if cfg!(target_os = "windows") {
-                    cx.restart();
-                } else {
-                    u.update(cx, Updater::restart);
-                }
-            }),
-        _ => Button::new("update-check")
-            .outline()
-            .label(tr!("updates.check_for_updates_action"))
-            .on_click(move |_, _, cx| {
-                u.update(cx, Updater::check);
-            }),
-    }
 }
 
 /// The hero line's name for the channel this launch follows.
@@ -313,11 +291,7 @@ fn release_link(cx: &App) -> Link {
         .pressable_fill(false, pal)
         .focus_visible(move |style| style.focus_ring(pal))
         .debug_selector(|| "update-source-link".into())
-        .child(div().underline().child(if cfg!(target_os = "windows") {
-            "ly951002/OpenLogi"
-        } else {
-            "GitHub Releases"
-        }))
+        .child(div().underline().child(custom::SOURCE))
         .child(gpui_kit::component::Icon::new(IconName::ExternalLink).size_3p5())
 }
 
@@ -382,59 +356,7 @@ mod tests {
     }
 
     #[cfg(target_os = "windows")]
-    #[gpui::test]
-    fn portable_download_opens_zip_without_installing(cx: &mut TestAppContext) {
-        use crate::platform::updater::SharedUpdater;
-        use gpui_updater::{Asset, DriverEvent, DriverEvents, Release, UpdateDriver, Version};
-
-        const DOWNLOAD: &str = "https://github.com/ly951002/OpenLogi/releases/download/v0.9.1-custom/OpenLogi-0.9.1-custom-x64.zip";
-        struct Portable;
-        impl UpdateDriver for Portable {
-            fn start(&mut self, events: DriverEvents) {
-                events.emit(DriverEvent::Found(Release::new(
-                    Version::new(0, 9, 1),
-                    Asset::new("OpenLogi-0.9.1-custom-x64.zip", DOWNLOAD, 100),
-                )));
-            }
-            fn check(&mut self) {
-                panic!("不应再次检查");
-            }
-            fn install(&mut self) {
-                panic!("禁止安装 MSI");
-            }
-            fn relaunch(&mut self) {
-                panic!("禁止重启");
-            }
-        }
-        let _locale = LOCALE_LOCK.lock().unwrap();
-        cx.update(|cx| {
-            gpui_kit::init(cx);
-            crate::ui::theme::register_builtin_themes(cx);
-            let (commands, _) = tokio::sync::mpsc::unbounded_channel();
-            let state = cx.new(|_| {
-                AppState::new(Sources::in_memory(
-                    Config::ephemeral(),
-                    &AssetResolver::new(),
-                    commands,
-                ))
-            });
-            AppState::set_global(state, cx);
-            cx.set_global(Installation::Detected(InstallationSource::WindowsPortable));
-            let updater = cx.new(|cx| Updater::with_driver(Portable, cx));
-            cx.set_global(SharedUpdater(updater));
-        });
-        cx.run_until_parked();
-        let handle = cx.open_window(gpui::size(px(920.), px(640.)), |window, cx| {
-            let settings = cx.new(|cx| SettingsView::new(SettingsPage::Updates, window, cx));
-            gpui_kit::component::Root::new(settings, window, cx)
-        });
-        let mut visual = VisualTestContext::from_window(handle.into(), cx);
-        visual.update(|window, cx| window.draw(cx).clear(cx));
-        let button = visual.debug_bounds("update-zip").unwrap();
-        assert!(button.right() <= px(920.));
-        visual.simulate_click(button.center(), Modifiers::default());
-        assert_eq!(visual.opened_url().as_deref(), Some(DOWNLOAD));
-    }
+    mod portable;
 
     #[gpui::test]
     fn installation_completion_refreshes_open_settings(cx: &mut TestAppContext) {
