@@ -116,3 +116,5 @@ fn the_ring_size_segment_sits_under_its_caption(cx: &mut TestAppContext) {
         "the segment {segment:?} stays inside the row {row:?}"
     );
 }
+
+mod sided_modifiers;

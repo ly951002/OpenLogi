@@ -1,12 +1,16 @@
 //! 在录制按钮拥有焦点时，记录组合键或单独的修饰键。
 
-use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{Context, FocusHandle, Keystroke, Modifiers, Subscription, Window};
-use openlogi_core::binding::{
-    BareModifiers, KeyCombo, ModifierKey, ModifierSide, Modifiers as Keys,
-};
+use openlogi_core::binding::{BareModifiers, KeyCombo};
+
+mod modifiers;
+#[cfg(not(target_os = "windows"))]
+use modifiers::side;
+use modifiers::{Pending, capture};
+#[cfg(target_os = "windows")]
+use windows::side;
 
 #[cfg(target_os = "windows")]
 mod windows;
@@ -71,59 +75,6 @@ impl From<&Keystroke> for Recording {
     }
 }
 
-#[cfg(target_os = "windows")]
-use windows::side;
-
-#[cfg(not(target_os = "windows"))]
-fn side(_: ModifierKey) -> Option<ModifierSide> {
-    Some(ModifierSide::Default)
-}
-
-fn capture(
-    modifiers: Modifiers,
-    key: Option<&str>,
-    read_side: impl Fn(ModifierKey) -> Option<ModifierSide>,
-) -> Recording {
-    let mut keys = Keys::empty();
-    if modifiers.platform {
-        keys |= if cfg!(target_os = "macos") {
-            Keys::COMMAND
-        } else {
-            Keys::SUPER
-        };
-    }
-    for (group, pressed) in [
-        (ModifierKey::Control, modifiers.control),
-        (ModifierKey::Alt, modifiers.alt),
-        (ModifierKey::Shift, modifiers.shift),
-    ] {
-        if pressed {
-            let Some(position) = read_side(group) else {
-                return Recording::Unsupported;
-            };
-            let Ok(updated) = keys.with_side(group, Some(position)) else {
-                return Recording::Unsupported;
-            };
-            keys = updated;
-        }
-    }
-    let label = keys.rendered_label().unwrap_or_default();
-    if let Some(key) = key {
-        let chord = if label.is_empty() {
-            key.to_owned()
-        } else {
-            format!("{label}+{key}")
-        };
-        chord
-            .parse()
-            .map_or(Recording::Unsupported, Recording::Chord)
-    } else {
-        label
-            .parse()
-            .map_or(Recording::Unsupported, Recording::Bare)
-    }
-}
-
 /// A view that owns a [`ShortcutRecorder`].
 pub(crate) trait RecordsShortcut: Sized + 'static {
     /// The recording ended with `recording`. The view must drop its
@@ -148,22 +99,12 @@ pub(crate) struct ShortcutRecorder {
     _interceptor: Subscription,
     _focus_out: Subscription,
     _activation: Subscription,
-    pending: Rc<Cell<Option<Recording>>>,
-    peak: u8,
+    pending: Rc<Pending>,
 }
 
 impl ShortcutRecorder {
-    /// 等待全部松开再确认，以便区分单独的右 Ctrl 和右 Ctrl 加普通键。
-    pub(crate) fn modifiers_changed(&mut self, modifiers: Modifiers) -> Option<Recording> {
-        let count = modifiers.number_of_modifiers();
-        if count == 0 {
-            return self.pending.take();
-        }
-        if count >= self.peak {
-            self.peak = count;
-            self.pending.set(Some(capture(modifiers, None, side)));
-        }
-        None
+    pub(crate) fn modifiers_changed(&self, modifiers: Modifiers) -> Option<Recording> {
+        self.pending.changed(modifiers)
     }
 
     /// Start recording for the view `cx` belongs to.
@@ -176,7 +117,7 @@ impl ShortcutRecorder {
         let target = window.window_handle();
         let view = cx.weak_entity();
         let area = focus.clone();
-        let pending = Rc::new(Cell::new(None));
+        let pending = Rc::new(Pending::default());
         let released = Rc::clone(&pending);
         let interceptor = cx.intercept_keystrokes(move |event, window, cx| {
             if window.window_handle() != target {
@@ -184,17 +125,7 @@ impl ShortcutRecorder {
             }
             let recording = if area.contains_focused(window, cx) {
                 cx.stop_propagation();
-                // GPUI 为单独松开的修饰键生成一次不带左右信息的按键事件。
-                // 多个修饰键一起松开时只通知 modifiers_changed。
-                if matches!(
-                    event.keystroke.key.as_str(),
-                    "control" | "shift" | "alt" | "platform"
-                ) && !event.keystroke.modifiers.modified()
-                {
-                    released.take().unwrap_or(Recording::Unsupported)
-                } else {
-                    Recording::from_press(&event.keystroke, window.modifiers())
-                }
+                released.press(&event.keystroke, window.modifiers())
             } else {
                 Recording::Cancelled
             };
@@ -211,7 +142,6 @@ impl ShortcutRecorder {
         });
         Self {
             pending,
-            peak: 0,
             _activation: activation,
             _interceptor: interceptor,
             _focus_out: focus_out,

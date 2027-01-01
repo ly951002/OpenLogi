@@ -11,12 +11,12 @@ use gpui_kit::component::{
     scroll::ScrollableElement as _, v_flex,
 };
 use openlogi_core::binding::{
-    Action, ActionRingEntry, ActionRingIcon, ActionRingSlot, ApplicationTarget, Category, KeyCombo,
+    Action, ActionRingEntry, ActionRingIcon, ActionRingSlot, ApplicationTarget, Category,
     RingAction,
 };
 
 use super::action_icons::action_icon_path;
-use crate::features::binding_editor::editor_section;
+use crate::features::binding_editor::{ShortcutMode, editor_section};
 use crate::features::keyboard::editors::PowerUserKind;
 use crate::state::AppState;
 use crate::ui::action::localized_action_label;
@@ -269,12 +269,14 @@ fn shortcut_editor(
                 )
                 .child(
                     Button::new("ring-add-shortcut")
+                        .debug_selector(|| "ring-add-shortcut".into())
                         .compact()
                         .label(tr!("common.add"))
                         .on_click(move |_, _, cx| {
-                            let shortcut = submit_input.read(cx).value().to_string();
-                            if let Ok(combo) = shortcut.parse::<KeyCombo>() {
-                                commit_action(slot, Action::CustomShortcut(combo), cx);
+                            if let Some(action) =
+                                ShortcutMode::Tap.parse(&submit_input.read(cx).value())
+                            {
+                                commit_action(slot, action, cx);
                             }
                         }),
                 ),

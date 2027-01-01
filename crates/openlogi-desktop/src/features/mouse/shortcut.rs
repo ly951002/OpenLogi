@@ -2,7 +2,8 @@
 
 use openlogi_core::binding::{Action, KeyCombo, KeyComboParseError, ModifierSelectionError};
 
-use super::inspector::{Release, ShortcutError, ShortcutMode};
+use super::inspector::{ActionPickerContext, Release, ShortcutError, ShortcutMode};
+use gpui::{InteractiveElement as _, div};
 
 impl ShortcutMode {
     pub(super) fn saved(action: &Action) -> Option<(Self, String)> {
@@ -16,30 +17,52 @@ impl ShortcutMode {
     }
 
     pub(super) fn action(self, input: &str, release: Release) -> Result<Action, ShortcutError> {
-        match input.parse::<KeyCombo>() {
-            Ok(combo) => Ok(match self {
-                Self::Tap => Action::CustomShortcut(combo),
-                Self::Hold => Action::HoldShortcut(combo),
-            }),
-            Err(KeyComboParseError::MissingKey) if release == Release::Delivered => {
-                let mods = input.parse().map_err(|_| ShortcutError::Unrecognized)?;
-                Ok(match self {
-                    Self::Tap => Action::TapModifier(mods),
-                    Self::Hold => Action::HoldModifier(mods),
-                })
-            }
-            _ => Err(ShortcutError::Unrecognized),
-        }
+        self.parse(input)
+            .filter(|action| {
+                release == Release::Delivered
+                    || !matches!(action, Action::TapModifier(_) | Action::HoldModifier(_))
+            })
+            .ok_or(ShortcutError::Unrecognized)
     }
 }
 
-pub(super) fn invalid_part(input: &str) -> Option<String> {
+fn invalid_part(input: &str) -> Option<String> {
     match input.parse::<KeyCombo>().err()? {
         KeyComboParseError::UnknownToken(token)
         | KeyComboParseError::Selection(
             ModifierSelectionError::Conflict(token) | ModifierSelectionError::Unsupported(token),
         ) => Some(token),
         _ => None,
+    }
+}
+
+pub(super) fn record_area(picker: &ActionPickerContext<'_>) -> gpui::Div {
+    let view = picker.view;
+    let recording = picker.shortcut_recording;
+    div()
+        .track_focus(picker.shortcut_record_focus)
+        .on_modifiers_changed({
+            let view = view.clone();
+            move |event, window, cx| {
+                if recording {
+                    view.update(cx, |view, cx| {
+                        view.record_modifiers(event.modifiers, window, cx);
+                    });
+                }
+            }
+        })
+}
+
+pub(super) fn shortcut_error(error: ShortcutError, input: &str) -> gpui::SharedString {
+    match error {
+        ShortcutError::Unrecognized => {
+            let message = tr!("actions.invalid_shortcut");
+            match invalid_part(input) {
+                Some(part) if !part.trim().is_empty() => format!("{part}  {message}").into(),
+                _ => message,
+            }
+        }
+        ShortcutError::ShiftedSymbol => tr!("actions.shifted_symbol_unrecordable"),
     }
 }
 

@@ -1,0 +1,20 @@
+id: gui-shortcut-action-owner
+language: rust
+severity: error
+message: 鼠标按钮和操作环请使用 binding_editor::ShortcutMode::parse，直接构造快捷键动作会漏掉只含修饰键的输入。
+files:
+  - crates/openlogi-desktop/src/features/mouse/**/*.rs
+  - crates/openlogi-desktop/src/features/action_ring/**/*.rs
+ignores:
+  - "**/tests.rs"
+  - "**/tests/**"
+rule:
+  kind: call_expression
+  regex: '^Action::(CustomShortcut|HoldShortcut|TapModifier|HoldModifier)\('
+  not:
+    inside:
+      kind: mod_item
+      has:
+        field: name
+        regex: '^tests$'
+      stopBy: end

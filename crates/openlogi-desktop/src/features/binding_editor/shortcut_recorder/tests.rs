@@ -158,17 +158,6 @@ fn probe_window(cx: &mut TestAppContext) -> (Entity<Probe>, &mut VisualTestConte
 }
 
 #[gpui::test]
-fn deactivating_window_cancels_recording(cx: &mut TestAppContext) {
-    let (probe, cx) = probe_window(cx);
-    cx.simulate_modifiers_change(CMD_SHIFT);
-    cx.deactivate_window();
-    probe.read_with(cx, |probe, _| {
-        assert_eq!(probe.recordings, [Recording::Cancelled]);
-        assert!(probe.recorder.is_none());
-    });
-}
-
-#[gpui::test]
 fn a_recording_takes_one_key_press_ahead_of_key_bindings(cx: &mut TestAppContext) {
     let (probe, cx) = probe_window(cx);
 
@@ -230,3 +219,5 @@ fn a_recording_ends_when_its_area_is_no_longer_rendered(cx: &mut TestAppContext)
         assert_eq!(probe.closed, 1, "the key press reaches its binding");
     });
 }
+
+mod sided_modifiers;

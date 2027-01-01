@@ -37,6 +37,8 @@ use crate::services::assets::{GlowGeometry, ResolvedAsset};
 use crate::state::{AppState, BindingLayer, DeviceKey, DeviceRecord, StateEvent};
 use crate::ui::theme::{self, ACCENT_BLUE};
 
+mod shortcuts;
+
 const SIDE_GAP: f32 = 24.;
 /// The narrowest a label card gets, however short its values.
 const LABEL_MIN_W: f32 = 156.;
@@ -359,19 +361,6 @@ impl MouseModelView {
         cx.notify();
     }
 
-    pub(super) fn record_modifiers(
-        &mut self,
-        modifiers: gpui::Modifiers,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if let EditorMode::Recording { recorder, .. } = &mut self.mode
-            && let Some(result) = recorder.modifiers_changed(modifiers)
-        {
-            self.shortcut_recorded(result, window, cx);
-        }
-    }
-
     /// Change the open picker's drafts; nothing while it is closed. Callers
     /// must `cx.notify()`.
     pub(super) fn edit_picker_drafts(&mut self, edit: impl FnOnce(&mut PickerDrafts)) {
@@ -522,16 +511,7 @@ impl MouseModelView {
                 .and_then(AppState::current_record)
                 .map(DeviceRecord::device_key),
         );
-        // 切换应用或 G-Shift 层时关闭旧草稿，避免把它保存到另一个配置。
-        if let Some(state) = AppState::try_read(cx)
-            && (self.editing_app.as_deref() != state.editing_app()
-                || self.binding_layer != state.binding_layer())
-        {
-            self.editing_app = state.editing_app().map(str::to_owned);
-            self.binding_layer = state.binding_layer();
-            self.close_action_picker();
-            self.close_thumbwheel_preset_picker();
-        }
+        self.sync_picker_scope(cx);
         let press_force = self.mode.press_force_mut()?;
         let facts = ForceSensingFacts::current(cx);
         ForceSensingSlider::sync(press_force, facts.as_ref(), window, cx);
@@ -551,24 +531,15 @@ impl RecordsShortcut for MouseModelView {
     ) {
         self.mode = mem::take(&mut self.mode).stop_recording();
         if let Some(drafts) = self.mode.drafts_mut() {
-            let label = match recording {
-                Recording::Chord(combo) => Some(combo.rendered_label()),
-                Recording::Bare(mods) => Some(mods.rendered_label()),
-                Recording::Cancelled => None,
-                Recording::Unsupported => {
-                    drafts.invalid.shortcut = Some(ShortcutError::Unrecognized);
-                    None
+            match shortcuts::recorded_label(recording) {
+                Ok(Some(label)) => {
+                    self.custom_shortcut_input.update(cx, |input, cx| {
+                        input.set_value(label, window, cx);
+                    });
+                    drafts.invalid.shortcut = None;
                 }
-                Recording::ShiftedSymbol => {
-                    drafts.invalid.shortcut = Some(ShortcutError::ShiftedSymbol);
-                    None
-                }
-            };
-            if let Some(label) = label {
-                self.custom_shortcut_input.update(cx, |input, cx| {
-                    input.set_value(label, window, cx);
-                });
-                drafts.invalid.shortcut = None;
+                Ok(None) => {}
+                Err(error) => drafts.invalid.shortcut = Some(error),
             }
         }
         cx.notify();

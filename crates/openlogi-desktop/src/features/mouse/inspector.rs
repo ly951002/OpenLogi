@@ -20,9 +20,10 @@ use openlogi_core::binding::{
 
 use super::editor_mode::Selection;
 use super::force_sensing::{PressForce, force_sensing_row};
-use super::shortcut::invalid_part;
+use super::shortcut::{record_area, shortcut_error};
 use super::thumbwheel::{ThumbwheelDirection, ThumbwheelPreset, custom_pair_label};
 use super::view::MouseModelView;
+pub(super) use crate::features::binding_editor::ShortcutMode;
 use crate::features::binding_editor::{
     ActionOffer, GESTURE_BUTTON_ICON, PickFn, action_icon_path, action_rows_with,
     application_editor, command_editor, editor_section, gesture_direction_icon,
@@ -102,14 +103,6 @@ pub(super) enum ShortcutError {
     ///
     /// [`Recording::ShiftedSymbol`]: crate::features::binding_editor::Recording::ShiftedSymbol
     ShiftedSymbol,
-}
-
-/// 触发方式与快捷键是否包含普通键无关。
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) enum ShortcutMode {
-    #[default]
-    Tap,
-    Hold,
 }
 
 pub(super) fn binding_inspector(
@@ -1104,10 +1097,6 @@ fn action_library(
 }
 
 /// 修饰键、录制及直接输入共用同一份可编辑文本。
-#[expect(
-    clippy::too_many_lines,
-    reason = "the editor lays out its mode, field and error rows inline"
-)]
 fn custom_shortcut_editor(
     id_prefix: &'static str,
     picker: &ActionPickerContext<'_>,
@@ -1161,36 +1150,22 @@ fn custom_shortcut_editor(
                         .child(control_input(input).cleanable(true)),
                 )
                 .child(
-                    div()
-                        .track_focus(picker.shortcut_record_focus)
-                        .on_modifiers_changed({
-                            let view = view.clone();
-                            move |event, window, cx| {
-                                if recording {
-                                    view.update(cx, |view, cx| {
-                                        view.record_modifiers(event.modifiers, window, cx);
-                                    });
-                                }
-                            }
-                        })
-                        .child(
-                            Button::new(format!("{id_prefix}-custom-shortcut-record"))
-                                .debug_selector(move || {
-                                    format!("{id_prefix}-custom-shortcut-record")
-                                })
-                                .compact()
-                                .selected(recording)
-                                .label(if recording {
-                                    tr!("common.cancel")
-                                } else {
-                                    tr!("actions.record_shortcut")
-                                })
-                                .on_click(move |_, window, cx| {
-                                    record_view.update(cx, |view, cx| {
-                                        view.toggle_shortcut_recording(window, cx);
-                                    });
-                                }),
-                        ),
+                    record_area(picker).child(
+                        Button::new(format!("{id_prefix}-custom-shortcut-record"))
+                            .debug_selector(move || format!("{id_prefix}-custom-shortcut-record"))
+                            .compact()
+                            .selected(recording)
+                            .label(if recording {
+                                tr!("common.cancel")
+                            } else {
+                                tr!("actions.record_shortcut")
+                            })
+                            .on_click(move |_, window, cx| {
+                                record_view.update(cx, |view, cx| {
+                                    view.toggle_shortcut_recording(window, cx);
+                                });
+                            }),
+                    ),
                 )
                 .child(
                     Button::new(format!("{id_prefix}-custom-shortcut-add"))
@@ -1226,18 +1201,7 @@ fn custom_shortcut_editor(
                     .debug_selector(move || format!("{id_prefix}-custom-shortcut-error"))
                     .text_caption()
                     .text_color(pal.text_danger)
-                    .child(match error {
-                        ShortcutError::Unrecognized => {
-                            let message = tr!("actions.invalid_shortcut");
-                            match invalid_part(&input.read(cx).value()) {
-                                Some(part) if !part.trim().is_empty() => {
-                                    format!("{part}  {message}").into()
-                                }
-                                _ => message,
-                            }
-                        }
-                        ShortcutError::ShiftedSymbol => tr!("actions.shifted_symbol_unrecordable"),
-                    }),
+                    .child(shortcut_error(error, &input.read(cx).value())),
             )
         })
 }
