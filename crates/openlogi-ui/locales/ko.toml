@@ -406,7 +406,6 @@ hold_shortcut = "%{chord} 길게 누르기"
 hold_modifiers_tap_key = "%{modifiers} 길게 누르고 %{key} 한 번 누르기"
 tap_key = "%{key} 한 번 누르기"
 shortcut_hold = "길게 누르기"
-invalid_shortcut = "키 이름을 확인하고 각 보조 키를 한 번만 지정하세요."
 shortcut_tap = "탭"
 record_shortcut = "기록"
 press_the_shortcut_to_record = "단축키를 누르세요. Esc를 누르면 취소됩니다."
@@ -608,7 +607,6 @@ agent_restarted_during_pairing = "백그라운드 서비스가 다시 시작되�
 
 [updates]
 check_for_updates_dialog = "업데이트 확인…"
-download_zip = "ZIP 다운로드"
 download_install = "다운로드 및 설치"
 restart_to_update = "업데이트하려면 재시작"
 checking_for_updates = "업데이트 확인 중…"

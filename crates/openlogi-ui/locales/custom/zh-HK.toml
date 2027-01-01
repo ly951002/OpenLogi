@@ -1,0 +1,7 @@
+_version = 1
+
+[custom]
+shortcut_tap = "輕按"
+shortcut_hold = "按住"
+invalid_shortcut = "請檢查按鍵名稱，每種修飾鍵只能選一個位置。"
+download_zip = "下載 ZIP"

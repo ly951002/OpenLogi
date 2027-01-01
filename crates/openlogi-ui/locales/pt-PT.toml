@@ -406,7 +406,6 @@ hold_shortcut = "Manter %{chord}"
 hold_modifiers_tap_key = "Manter %{modifiers}, tocar %{key}"
 tap_key = "Tocar %{key}"
 shortcut_hold = "Manter"
-invalid_shortcut = "Verifique as teclas e utilize cada modificador apenas uma vez."
 shortcut_tap = "Tocar"
 record_shortcut = "Gravar"
 press_the_shortcut_to_record = "Prima o atalho. Esc cancela."
@@ -608,7 +607,6 @@ agent_restarted_during_pairing = "O serviço em segundo plano foi reiniciado. Te
 
 [updates]
 check_for_updates_dialog = "Procurar atualizações…"
-download_zip = "Transferir ZIP"
 download_install = "Transferir e instalar"
 restart_to_update = "Reiniciar para atualizar"
 checking_for_updates = "A procurar atualizações…"

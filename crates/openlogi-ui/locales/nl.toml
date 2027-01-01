@@ -406,7 +406,6 @@ hold_shortcut = "%{chord} ingedrukt houden"
 hold_modifiers_tap_key = "%{modifiers} ingedrukt houden, %{key} tikken"
 tap_key = "%{key} tikken"
 shortcut_hold = "Vasthouden"
-invalid_shortcut = "Controleer de toetsen en gebruik elke modificatietoets maar één keer."
 shortcut_tap = "Tikken"
 record_shortcut = "Opnemen"
 press_the_shortcut_to_record = "Druk op de sneltoets. Esc annuleert."
@@ -608,7 +607,6 @@ agent_restarted_during_pairing = "De achtergrondservice is opnieuw gestart. Prob
 
 [updates]
 check_for_updates_dialog = "Controleer op updates…"
-download_zip = "ZIP downloaden"
 download_install = "Downloaden en installeren"
 restart_to_update = "Herstarten om bij te werken"
 checking_for_updates = "Controleren op updates…"

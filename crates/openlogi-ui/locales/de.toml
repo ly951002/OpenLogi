@@ -406,7 +406,6 @@ hold_shortcut = "%{chord} halten"
 hold_modifiers_tap_key = "%{modifiers} halten, %{key} tippen"
 tap_key = "%{key} tippen"
 shortcut_hold = "Halten"
-invalid_shortcut = "Tastennamen prüfen und jede Modifikatortaste nur einmal angeben."
 shortcut_tap = "Tippen"
 record_shortcut = "Aufnehmen"
 press_the_shortcut_to_record = "Tastenkürzel drücken. Esc bricht ab."
@@ -608,7 +607,6 @@ agent_restarted_during_pairing = "Der Hintergrunddienst wurde neu gestartet – 
 
 [updates]
 check_for_updates_dialog = "Nach Updates suchen…"
-download_zip = "ZIP herunterladen"
 download_install = "Herunterladen und installieren"
 restart_to_update = "Zum Aktualisieren neu starten"
 checking_for_updates = "Suche nach Updates…"

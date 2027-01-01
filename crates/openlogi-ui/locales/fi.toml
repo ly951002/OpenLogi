@@ -406,7 +406,6 @@ hold_shortcut = "Pidä %{chord}"
 hold_modifiers_tap_key = "Pidä %{modifiers}, napauta %{key}"
 tap_key = "Napauta %{key}"
 shortcut_hold = "Pidä"
-invalid_shortcut = "Tarkista näppäimet ja käytä kutakin muuntonäppäintä vain kerran."
 shortcut_tap = "Napauta"
 record_shortcut = "Nauhoita"
 press_the_shortcut_to_record = "Paina pikanäppäintä. Esc peruuttaa."
@@ -608,7 +607,6 @@ agent_restarted_during_pairing = "Taustapalvelu käynnistyi uudelleen. Yritä pa
 
 [updates]
 check_for_updates_dialog = "Tarkista päivitykset…"
-download_zip = "Lataa ZIP"
 download_install = "Lataa ja asenna"
 restart_to_update = "Käynnistä uudelleen päivittääksesi"
 checking_for_updates = "Tarkistetaan päivityksiä…"

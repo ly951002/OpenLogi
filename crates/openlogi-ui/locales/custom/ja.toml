@@ -1,0 +1,7 @@
+_version = 1
+
+[custom]
+shortcut_tap = "タップ"
+shortcut_hold = "長押し"
+invalid_shortcut = "キー名を確認し、各修飾キーは一度だけ指定してください。"
+download_zip = "ZIP をダウンロード"

@@ -406,7 +406,6 @@ hold_shortcut = "Maintenir %{chord}"
 hold_modifiers_tap_key = "Maintenir %{modifiers}, appuyer sur %{key}"
 tap_key = "Appuyer sur %{key}"
 shortcut_hold = "Maintenir"
-invalid_shortcut = "Vérifiez les touches et utilisez chaque modificateur une seule fois."
 shortcut_tap = "Appuyer"
 record_shortcut = "Enregistrer"
 press_the_shortcut_to_record = "Appuyez sur le raccourci. Échap annule."
@@ -608,7 +607,6 @@ agent_restarted_during_pairing = "Le service d’arrière-plan a redémarré. R�
 
 [updates]
 check_for_updates_dialog = "Rechercher des mises à jour…"
-download_zip = "Télécharger le ZIP"
 download_install = "Télécharger et installer"
 restart_to_update = "Redémarrer pour mettre à jour"
 checking_for_updates = "Recherche de mises à jour…"

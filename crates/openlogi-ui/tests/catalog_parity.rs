@@ -124,3 +124,6 @@ fn placeholders(value: &str) -> BTreeSet<String> {
     }
     placeholders
 }
+
+#[path = "catalog_parity/custom.rs"]
+mod custom;

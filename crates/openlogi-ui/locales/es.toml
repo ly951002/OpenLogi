@@ -406,7 +406,6 @@ hold_shortcut = "Mantener pulsado %{chord}"
 hold_modifiers_tap_key = "Mantener %{modifiers}, pulsar %{key}"
 tap_key = "Pulsar %{key}"
 shortcut_hold = "Mantener"
-invalid_shortcut = "Comprueba las teclas y usa cada modificador una sola vez."
 shortcut_tap = "Pulsar"
 record_shortcut = "Grabar"
 press_the_shortcut_to_record = "Pulsa el atajo. Esc cancela."
@@ -608,7 +607,6 @@ agent_restarted_during_pairing = "El agente en segundo plano se ha reiniciado. V
 
 [updates]
 check_for_updates_dialog = "Buscar actualizaciones…"
-download_zip = "Descargar ZIP"
 download_install = "Descargar e instalar"
 restart_to_update = "Reiniciar para actualizar"
 checking_for_updates = "Buscando actualizaciones…"

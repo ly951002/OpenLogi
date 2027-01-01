@@ -1,0 +1,7 @@
+_version = 1
+
+[custom]
+shortcut_tap = "Πάτημα"
+shortcut_hold = "Κράτημα"
+invalid_shortcut = "Ελέγξτε τα πλήκτρα και χρησιμοποιήστε κάθε τροποποιητή μόνο μία φορά."
+download_zip = "Λήψη ZIP"

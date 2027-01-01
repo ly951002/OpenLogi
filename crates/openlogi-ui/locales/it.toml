@@ -406,7 +406,6 @@ hold_shortcut = "Tieni premuto %{chord}"
 hold_modifiers_tap_key = "Tieni premuto %{modifiers}, tocca %{key}"
 tap_key = "Tocca %{key}"
 shortcut_hold = "Tieni premuto"
-invalid_shortcut = "Controlla i tasti e usa ogni modificatore una sola volta."
 shortcut_tap = "Tocca"
 record_shortcut = "Registra"
 press_the_shortcut_to_record = "Premi la scorciatoia. Esc annulla."
@@ -608,7 +607,6 @@ agent_restarted_during_pairing = "Il servizio in background è stato riavviato. 
 
 [updates]
 check_for_updates_dialog = "Controlla aggiornamenti…"
-download_zip = "Scarica ZIP"
 download_install = "Scarica e installa"
 restart_to_update = "Riavvia per aggiornare"
 checking_for_updates = "Controllo aggiornamenti…"

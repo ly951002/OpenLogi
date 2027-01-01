@@ -1,0 +1,7 @@
+_version = 1
+
+[custom]
+shortcut_tap = "Dokun"
+shortcut_hold = "Basılı tut"
+invalid_shortcut = "Tuş adlarını kontrol edin ve her değiştiriciyi yalnızca bir kez kullanın."
+download_zip = "ZIP indir"

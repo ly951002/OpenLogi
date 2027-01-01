@@ -406,7 +406,6 @@ hold_shortcut = "Držet %{chord}"
 hold_modifiers_tap_key = "Držet %{modifiers}, stisknout %{key}"
 tap_key = "Stisknout %{key}"
 shortcut_hold = "Podržet"
-invalid_shortcut = "Zkontrolujte klávesy a každý modifikátor použijte jen jednou."
 shortcut_tap = "Klepnout"
 record_shortcut = "Nahrát"
 press_the_shortcut_to_record = "Stiskněte zkratku. Esc zruší nahrávání."
@@ -608,7 +607,6 @@ agent_restarted_during_pairing = "Služba na pozadí se restartovala. Zkuste pá
 
 [updates]
 check_for_updates_dialog = "Zkontrolovat aktualizace…"
-download_zip = "Stáhnout ZIP"
 download_install = "Stáhnout a nainstalovat"
 restart_to_update = "Restartovat a aktualizovat"
 checking_for_updates = "Kontrola aktualizací…"

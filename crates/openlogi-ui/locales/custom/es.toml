@@ -1,0 +1,7 @@
+_version = 1
+
+[custom]
+shortcut_tap = "Pulsar"
+shortcut_hold = "Mantener"
+invalid_shortcut = "Comprueba las teclas y usa cada modificador una sola vez."
+download_zip = "Descargar ZIP"

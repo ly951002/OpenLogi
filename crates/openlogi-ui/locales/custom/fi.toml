@@ -1,0 +1,7 @@
+_version = 1
+
+[custom]
+shortcut_tap = "Napauta"
+shortcut_hold = "Pidä"
+invalid_shortcut = "Tarkista näppäimet ja käytä kutakin muuntonäppäintä vain kerran."
+download_zip = "Lataa ZIP"

@@ -28,7 +28,7 @@ pub(super) fn download_zip(url: &str) -> super::Button {
     let url = url.to_owned();
     Button::new("update-zip")
         .outline()
-        .label(tr!("updates.download_zip"))
+        .label(tr!("custom.download_zip"))
         .debug_selector(|| "update-zip".into())
         .on_click(move |_, _, cx| cx.open_url(&url))
 }

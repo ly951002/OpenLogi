@@ -1,0 +1,7 @@
+_version = 1
+
+[custom]
+shortcut_tap = "탭"
+shortcut_hold = "길게 누르기"
+invalid_shortcut = "키 이름을 확인하고 각 보조 키를 한 번만 지정하세요."
+download_zip = "ZIP 다운로드"

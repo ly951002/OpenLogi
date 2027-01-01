@@ -406,7 +406,6 @@ hold_shortcut = "Утримувати %{chord}"
 hold_modifiers_tap_key = "Утримувати %{modifiers}, натиснути %{key}"
 tap_key = "Натиснути %{key}"
 shortcut_hold = "Утримувати"
-invalid_shortcut = "Перевірте назви клавіш. Кожен модифікатор можна вказати лише раз."
 shortcut_tap = "Натиснути"
 record_shortcut = "Записати"
 press_the_shortcut_to_record = "Натисніть сполучення клавіш. Esc — скасувати."
@@ -608,7 +607,6 @@ agent_restarted_during_pairing = "Фонову службу перезапуще
 
 [updates]
 check_for_updates_dialog = "Перевірити наявність оновлень…"
-download_zip = "Завантажити ZIP"
 download_install = "Завантажити й встановити"
 restart_to_update = "Перезапустити для оновлення"
 checking_for_updates = "Перевірка наявності оновлень…"

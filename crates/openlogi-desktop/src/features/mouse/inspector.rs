@@ -1213,8 +1213,8 @@ fn shortcut_mode_button(
     pal: Palette,
 ) -> impl IntoElement {
     let (id, label) = match option {
-        ShortcutMode::Tap => ("tap", tr!("actions.shortcut_tap")),
-        ShortcutMode::Hold => ("hold", tr!("actions.shortcut_hold")),
+        ShortcutMode::Tap => ("tap", tr!("custom.shortcut_tap")),
+        ShortcutMode::Hold => ("hold", tr!("custom.shortcut_hold")),
     };
     let selected = picker.shortcut_mode == option;
     let view = picker.view.clone();

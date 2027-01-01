@@ -1,0 +1,7 @@
+_version = 1
+
+[custom]
+shortcut_tap = "Klepnout"
+shortcut_hold = "Podržet"
+invalid_shortcut = "Zkontrolujte klávesy a každý modifikátor použijte jen jednou."
+download_zip = "Stáhnout ZIP"

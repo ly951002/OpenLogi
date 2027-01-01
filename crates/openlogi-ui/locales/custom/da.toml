@@ -1,0 +1,7 @@
+_version = 1
+
+[custom]
+shortcut_tap = "Tryk"
+shortcut_hold = "Hold"
+invalid_shortcut = "Kontrollér tasterne, og brug kun hver modifikatortast én gang."
+download_zip = "Hent ZIP"

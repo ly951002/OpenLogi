@@ -1,0 +1,7 @@
+_version = 1
+
+[custom]
+shortcut_tap = "Tap"
+shortcut_hold = "Hold"
+invalid_shortcut = "Check the shortcut and use each modifier only once."
+download_zip = "Download ZIP"

@@ -1,0 +1,7 @@
+_version = 1
+
+[custom]
+shortcut_tap = "Націснуць"
+shortcut_hold = "Утрымліваць"
+invalid_shortcut = "Праверце назвы клавіш. Кожны мадыфікатар можна задаць толькі адзін раз."
+download_zip = "Спампаваць ZIP"

@@ -1,0 +1,7 @@
+_version = 1
+
+[custom]
+shortcut_tap = "Stuknij"
+shortcut_hold = "Przytrzymaj"
+invalid_shortcut = "Sprawdź nazwy klawiszy i użyj każdego modyfikatora tylko raz."
+download_zip = "Pobierz ZIP"

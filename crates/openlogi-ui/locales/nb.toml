@@ -406,7 +406,6 @@ hold_shortcut = "Hold %{chord} inne"
 hold_modifiers_tap_key = "Hold %{modifiers}, trykk %{key}"
 tap_key = "Trykk %{key}"
 shortcut_hold = "Hold"
-invalid_shortcut = "Kontroller tastene og bruk hver spesialtast bare én gang."
 shortcut_tap = "Trykk"
 record_shortcut = "Ta opp"
 press_the_shortcut_to_record = "Trykk på snarveien. Esc avbryter."
@@ -608,7 +607,6 @@ agent_restarted_during_pairing = "Bakgrunnstjenesten ble startet på nytt. Prøv
 
 [updates]
 check_for_updates_dialog = "Se etter oppdateringer …"
-download_zip = "Last ned ZIP"
 download_install = "Last ned og installer"
 restart_to_update = "Start på nytt for å oppdatere"
 checking_for_updates = "Ser etter oppdateringer …"

@@ -56,7 +56,7 @@ pub(super) fn record_area(picker: &ActionPickerContext<'_>) -> gpui::Div {
 pub(super) fn shortcut_error(error: ShortcutError, input: &str) -> gpui::SharedString {
     match error {
         ShortcutError::Unrecognized => {
-            let message = tr!("actions.invalid_shortcut");
+            let message = tr!("custom.invalid_shortcut");
             match invalid_part(input) {
                 Some(part) if !part.trim().is_empty() => format!("{part}  {message}").into(),
                 _ => message,

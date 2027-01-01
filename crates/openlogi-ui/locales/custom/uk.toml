@@ -1,0 +1,7 @@
+_version = 1
+
+[custom]
+shortcut_tap = "Натиснути"
+shortcut_hold = "Утримувати"
+invalid_shortcut = "Перевірте назви клавіш. Кожен модифікатор можна вказати лише раз."
+download_zip = "Завантажити ZIP"

@@ -1,0 +1,7 @@
+_version = 1
+
+[custom]
+shortcut_tap = "Appuyer"
+shortcut_hold = "Maintenir"
+invalid_shortcut = "Vérifiez les touches et utilisez chaque modificateur une seule fois."
+download_zip = "Télécharger le ZIP"

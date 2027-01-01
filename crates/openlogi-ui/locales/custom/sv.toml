@@ -1,0 +1,7 @@
+_version = 1
+
+[custom]
+shortcut_tap = "Tryck"
+shortcut_hold = "Håll"
+invalid_shortcut = "Kontrollera tangenterna och använd varje modifierartangent bara en gång."
+download_zip = "Hämta ZIP"

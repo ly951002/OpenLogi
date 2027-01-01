@@ -1,0 +1,7 @@
+_version = 1
+
+[custom]
+shortcut_tap = "Tikken"
+shortcut_hold = "Vasthouden"
+invalid_shortcut = "Controleer de toetsen en gebruik elke modificatietoets maar één keer."
+download_zip = "ZIP downloaden"
