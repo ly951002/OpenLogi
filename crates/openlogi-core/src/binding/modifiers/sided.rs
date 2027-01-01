@@ -43,6 +43,9 @@ pub enum ModifierSelectionError {
     /// 同时指定了多个位置或重复指定同一侧。
     #[error("conflicting modifier selection: {0}")]
     Conflict(String),
+    /// 进程间传递的顺序与修饰键集合不一致。
+    #[error("invalid modifier order")]
+    InvalidOrder,
     /// 当前平台不能输出指定侧的修饰键。
     #[error("sided modifiers require Windows: {0}")]
     Unsupported(String),
@@ -104,7 +107,7 @@ impl Modifiers {
         (self.difference(default | left | right) | chosen).checked()
     }
 
-    // 同一份名称表决定解析、显示和保存顺序。
+    // 同时收到多个新修饰键时，沿用名称表的顺序。
     pub(super) const LABELS: [(Self, &'static str); 11] = [
         (Self::COMMAND, "Cmd"),
         (Self::SUPER, "Super"),

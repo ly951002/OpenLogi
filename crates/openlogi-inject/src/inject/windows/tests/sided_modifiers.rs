@@ -18,12 +18,12 @@ fn sided_modifiers_emit_matching_edges_for_taps_and_holds() {
         let bare = label
             .parse::<openlogi_core::binding::BareModifiers>()
             .unwrap();
-        let keys = crate::inject::held_keys_for_modifiers(bare.modifiers());
+        let keys = crate::inject::held_keys_for_modifiers(bare.sequence());
         assert_eq!(keys.len(), 1);
         let held = held_key(keys[0], layout).unwrap();
-        let lone = modifier_inputs(bare.modifiers(), layout, &ModifiersDown::default());
+        let lone = modifier_inputs(bare.sequence(), layout, &ModifiersDown::default());
         assert_eq!(lone.len(), 2);
-        assert!(modifier_inputs(bare.modifiers(), layout, &ModifiersDown(vec![vk])).is_empty());
+        assert!(modifier_inputs(bare.sequence(), layout, &ModifiersDown(vec![vk])).is_empty());
         assert_eq!(tap.len(), 4);
         for (index, up, flag) in [(0, false, 0), (3, true, KEYEVENTF_KEYUP)] {
             for input in [tap[index], lone[usize::from(up)], key_input(held, up)] {
@@ -46,20 +46,45 @@ fn right_alt_shift_modifier_pair_overlaps_for_tap_and_hold() {
 
     let pair = "RAlt+RShift".parse::<BareModifiers>().unwrap();
     let down = ModifiersDown::default();
-    let tap = modifier_inputs(pair.modifiers(), ForegroundLayout::current(), &down);
+    let tap = modifier_inputs(pair.sequence(), ForegroundLayout::current(), &down);
     assert_eq!(
         edges(&tap),
+        [
+            (VK_RMENU, false),
+            (VK_RSHIFT, false),
+            (VK_RSHIFT, true),
+            (VK_RMENU, true),
+        ]
+    );
+
+    let reverse = "RShift+RAlt".parse::<BareModifiers>().unwrap();
+    assert_eq!(
+        edges(&modifier_inputs(
+            reverse.sequence(),
+            ForegroundLayout::current(),
+            &down
+        )),
         [
             (VK_RSHIFT, false),
             (VK_RMENU, false),
             (VK_RMENU, true),
-            (VK_RSHIFT, true),
+            (VK_RSHIFT, true)
         ]
     );
-
     let mut output = HeldOutput::default();
+    let mut reverse_hold = HeldChordKind::Modifiers(reverse);
+    let reverse_keys = [HeldKey::RightShift, HeldKey::RightAlt];
+    assert_eq!(
+        down.transition(&mut output, None, Some(&mut reverse_hold))
+            .down,
+        reverse_keys
+    );
+    assert_eq!(
+        down.transition(&mut output, Some(&reverse_hold), None).up,
+        reverse_keys
+    );
     let mut hold = HeldChordKind::Modifiers(pair);
-    let keys = [HeldKey::RightShift, HeldKey::RightAlt];
+    let keys = [HeldKey::RightAlt, HeldKey::RightShift];
     assert_eq!(
         down.transition(&mut output, None, Some(&mut hold)).down,
         keys
@@ -80,6 +105,21 @@ fn sided_modifiers_in_mixed_chords_use_only_the_requested_side() {
             .unwrap(),
         )
     };
+    assert_eq!(
+        tap("RAlt+RCtrl+F12", &[]),
+        [
+            (0xa5, false),
+            (0xa3, false),
+            (0x7b, false),
+            (0x7b, true),
+            (0xa3, true),
+            (0xa5, true)
+        ]
+    );
+    assert_eq!(
+        tap("Ctrl+Cmd+A", &[]),
+        [(0xa2, false), (0x41, false), (0x41, true), (0xa2, true)]
+    );
     for (chord, ctrl, alt) in [
         ("LCtrl+RAlt+F12", 0xa2, 0xa5),
         ("RCtrl+LAlt+F12", 0xa3, 0xa4),

@@ -1039,7 +1039,7 @@ mod tests {
             .expect("valid chord");
         assert_eq!(
             combo_modifiers(&all),
-            [VK_LSHIFT, VK_LCONTROL, VK_LMENU, VK_LWIN]
+            [VK_LCONTROL, VK_LSHIFT, VK_LMENU, VK_LWIN]
         );
         let cmd = "Cmd+C".parse::<KeyCombo>().expect("valid chord");
         assert_eq!(combo_modifiers(&cmd), [VK_LCONTROL]);

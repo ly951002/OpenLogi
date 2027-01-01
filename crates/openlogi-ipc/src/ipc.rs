@@ -198,7 +198,8 @@ pub use succession::Identity;
 ///      pointer off a screen edge cannot switch from this computer.
 ///      Windows 定制版将独立修饰键和组合键的标志扩展为 u16，保留左右位置。
 ///      追加 `Action::TapModifier`，表示单击独立修饰键。
-pub const PROTOCOL_VERSION: u32 = 47;
+/// v48: 在独立修饰键和组合键的原有字段之后追加修饰键按下顺序。
+pub const PROTOCOL_VERSION: u32 = 48;
 
 /// Environment variable through which the agent hands a supervised helper the
 /// run token it will serve, so the helper knows which agent it belongs to

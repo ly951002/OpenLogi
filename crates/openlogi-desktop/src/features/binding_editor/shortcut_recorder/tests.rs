@@ -9,7 +9,8 @@ use super::*;
 actions!(shortcut_recorder_test, [CloseProbe]);
 
 fn record(keystroke: &'static str) -> Recording {
-    Recording::from(&Keystroke::parse(keystroke).expect("keystroke parses"))
+    let k = Keystroke::parse(keystroke).expect("keystroke parses");
+    Pending::default().press(&k, k.modifiers)
 }
 
 fn chord(text: &str) -> Recording {
@@ -72,7 +73,7 @@ fn escape_alone_cancels_and_a_key_a_shortcut_cannot_send_is_unsupported() {
 fn shift_with_a_digit_or_symbol_key_is_not_recorded() {
     for key in ["}", "!", "/"] {
         assert_eq!(
-            Recording::from_press(&reported(key), CMD_SHIFT),
+            Pending::default().press(&reported(key), CMD_SHIFT),
             Recording::ShiftedSymbol,
             "{key}"
         );
@@ -83,14 +84,14 @@ fn shift_with_a_digit_or_symbol_key_is_not_recorded() {
 fn shift_that_gpui_keeps_still_records() {
     let press = |keystroke: &'static str| {
         let keystroke = Keystroke::parse(keystroke).expect("keystroke parses");
-        Recording::from_press(&keystroke, keystroke.modifiers)
+        Pending::default().press(&keystroke, keystroke.modifiers)
     };
     let logo = logo();
     assert_eq!(press("cmd-shift-a"), chord(&format!("{logo}+Shift+A")));
     assert_eq!(press("shift-tab"), chord("Shift+Tab"));
     assert_eq!(press("ctrl-shift-pageup"), chord("Ctrl+Shift+PageUp"));
     assert_eq!(
-        Recording::from_press(&reported("/"), reported("/").modifiers),
+        Pending::default().press(&reported("/"), reported("/").modifiers),
         chord(&format!("{logo}+/")),
         "without Shift held, a symbol records as pressed"
     );

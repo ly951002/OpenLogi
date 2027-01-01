@@ -119,7 +119,7 @@ fn representative_smartshift_status() -> SmartShiftStatus {
 /// unreleased version and leave this pin alone (`crates/openlogi-ipc/AGENTS.md`).
 #[test]
 fn protocol_version_is_pinned() {
-    assert_eq!(PROTOCOL_VERSION, 47);
+    assert_eq!(PROTOCOL_VERSION, 48);
 }
 
 #[test]
@@ -494,10 +494,10 @@ fn switch_host() {
 #[test]
 fn key_combo_modifier_bits() {
     let combo = |text: &str| text.parse::<KeyCombo>().expect("valid chord");
-    assert_wire(&combo("Cmd+L"), "010f");
-    assert_wire(&combo("Super+L"), "100f");
-    assert_wire(&combo("Insert"), "0049");
-    assert_wire(&combo("PrintScreen"), "0046");
+    assert_wire(&combo("Cmd+L"), "010f0101");
+    assert_wire(&combo("Super+L"), "100f0110");
+    assert_wire(&combo("Insert"), "004900");
+    assert_wire(&combo("PrintScreen"), "004600");
 }
 
 /// 旧配置的低位标志沿用原有变长编码。
@@ -505,7 +505,7 @@ fn key_combo_modifier_bits() {
 fn hold_modifier_bits() {
     use openlogi_core::binding::Action;
     let ctrl_shift = "Ctrl+Shift".parse().expect("valid modifier set");
-    assert_wire(&Action::HoldModifier(ctrl_shift), "3d06");
+    assert_wire(&Action::HoldModifier(ctrl_shift), "3d06020402");
 }
 
 #[path = "wire_format/sided_modifiers.rs"]

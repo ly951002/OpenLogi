@@ -94,10 +94,10 @@ fn mouse_saves_modifier_pair_for_tap_and_hold(cx: &mut TestAppContext) {
         view.select(MouseControlId::Button(ButtonId::Forward));
     });
     cx.update(|window, cx| window.draw(cx).clear(cx));
-    let pair = "RAlt+RShift".parse().unwrap();
+    let pair = "RShift+RAlt".parse().unwrap();
     click_picker_control(cx, "inspector-current-action");
     click_picker_control(cx, "inspector-action-custom-shortcut-input");
-    cx.simulate_input("RAlt+RShift");
+    cx.simulate_input("RShift+RAlt");
     for action in [Action::TapModifier(pair), Action::HoldModifier(pair)] {
         if matches!(action, Action::HoldModifier(_)) {
             click_picker_control(cx, "inspector-action-shortcut-hold");
@@ -111,7 +111,7 @@ fn mouse_saves_modifier_pair_for_tap_and_hold(cx: &mut TestAppContext) {
         );
         click_picker_control(cx, "inspector-current-action");
         view.read_with(cx, |view, cx| {
-            assert_eq!(view.custom_shortcut_input.read(cx).value(), "RAlt+RShift");
+            assert_eq!(view.custom_shortcut_input.read(cx).value(), "RShift+RAlt");
         });
     }
     drop(view);
@@ -144,7 +144,7 @@ fn mouse_records_modifiers_on_release_and_replaces_old_chord(cx: &mut TestAppCon
     let none = Modifiers::default();
     for (sequence, label) in [
         (vec![alt, none], "Alt"),
-        (vec![alt, both, alt, none], "Ctrl+Alt"),
+        (vec![alt, both, alt, none], "Alt+Ctrl"),
     ] {
         click_picker_control(cx, "inspector-action-custom-shortcut-record");
         for mods in sequence {

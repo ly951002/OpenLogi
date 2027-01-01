@@ -48,8 +48,8 @@ pub use gaming::{
 pub use gesture::GestureDirection;
 pub use key_combo::{KeyCombo, KeyComboParseError, KeyboardUsage, KeyboardUsageError};
 pub use modifiers::{
-    BareModifiers, BareModifiersParseError, ModifierKey, ModifierSelectionError, ModifierSide,
-    Modifiers,
+    BareModifiers, BareModifiersParseError, ModifierKey, ModifierSelectionError, ModifierSequence,
+    ModifierSide, Modifiers,
 };
 pub use swipe::{
     GESTURE_HOLD_FOR_SWIPE, GESTURE_REARM_PAUSE, GESTURE_REPEAT_DISTANCE, GESTURE_SWIPE_DEADZONE,

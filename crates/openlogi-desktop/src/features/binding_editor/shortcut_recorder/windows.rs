@@ -32,7 +32,7 @@ fn side_with(key: ModifierKey, down: impl Fn(u16) -> bool) -> Option<ModifierSid
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::features::binding_editor::shortcut_recorder::{Recording, capture};
+    use crate::features::binding_editor::shortcut_recorder::{Pending, Recording};
 
     #[test]
     fn captures_both_sides_alone_and_in_chords() {
@@ -52,11 +52,11 @@ mod tests {
             };
             let read = |group| side_with(group, |code| code == vk);
             assert_eq!(
-                capture(mods, None, read),
+                Pending::default().capture(mods, None, read),
                 Recording::Bare(label.parse().unwrap())
             );
             assert_eq!(
-                capture(mods, Some("c"), read),
+                Pending::default().capture(mods, Some("c"), read),
                 Recording::Chord(format!("{label}+C").parse().unwrap())
             );
         }
@@ -65,13 +65,42 @@ mod tests {
             shift: true,
             ..Default::default()
         };
-        let result = capture(mods, Some("a"), |key| {
+        let result = Pending::default().capture(mods, Some("a"), |key| {
             side_with(key, |vk| matches!(vk, VK_LCONTROL | VK_RSHIFT))
         });
         assert_eq!(result, Recording::Chord("LCtrl+RShift+A".parse().unwrap()));
         assert_eq!(
-            capture(mods, None, |key| side_with(key, |_| true)),
+            Pending::default().capture(mods, None, |key| side_with(key, |_| true)),
             Recording::Unsupported
+        );
+    }
+
+    #[test]
+    fn recorder_preserves_each_press_and_repress_for_bare_and_mixed_chords() {
+        let alt = gpui::Modifiers {
+            alt: true,
+            ..Default::default()
+        };
+        let shift = gpui::Modifiers {
+            shift: true,
+            ..Default::default()
+        };
+        let both = gpui::Modifiers { shift: true, ..alt };
+        let pending = Pending::default();
+        let record = |mods, key| pending.capture(mods, key, |_| Some(ModifierSide::Right));
+        record(shift, None);
+        assert_eq!(
+            record(both, None),
+            Recording::Bare("RShift+RAlt".parse().unwrap())
+        );
+        assert_eq!(
+            record(both, Some("a")),
+            Recording::Chord("RShift+RAlt+A".parse().unwrap())
+        );
+        record(alt, None);
+        assert_eq!(
+            record(both, None),
+            Recording::Bare("RAlt+RShift".parse().unwrap())
         );
     }
 }

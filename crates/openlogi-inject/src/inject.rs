@@ -12,9 +12,11 @@ use std::rc::Rc;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 use std::sync::{LazyLock, Mutex, PoisonError};
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use openlogi_core::binding::Modifiers;
 use openlogi_core::binding::{Action, BareModifiers, HeldKeys, KeyCombo, MouseButton};
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-use openlogi_core::binding::{KeyboardUsage, Modifiers};
+use openlogi_core::binding::{KeyboardUsage, ModifierSequence};
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 use openlogi_core::binding::{Script, WorkflowStep};
 use openlogi_core::scroll::ScrollDelta;
@@ -99,16 +101,19 @@ impl HeldChordKind {
         self.held_keys_with(held_keys_for_modifiers)
     }
 
-    fn held_keys_with(&self, resolve: impl FnOnce(Modifiers) -> Vec<HeldKey>) -> Vec<HeldKey> {
+    fn held_keys_with(
+        &self,
+        resolve: impl FnOnce(ModifierSequence) -> Vec<HeldKey>,
+    ) -> Vec<HeldKey> {
         match self {
             Self::Chord(combo, keys) => {
-                let mut held = resolve(combo.modifiers());
+                let mut held = resolve(combo.sequence());
                 if *keys == HeldKeys::WholeChord {
                     held.push(HeldKey::key(combo.key()));
                 }
                 held
             }
-            Self::Modifiers(mods) => resolve(mods.modifiers()),
+            Self::Modifiers(mods) => resolve(mods.sequence()),
             #[cfg(target_os = "windows")]
             Self::Resolved(keys, _) => keys.clone(),
         }
@@ -319,7 +324,8 @@ static HELD_OUTPUT: LazyLock<Mutex<HeldOutput>> =
 /// ordinary key and therefore cannot release one a concurrent chord still
 /// holds.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-fn held_keys_for_modifiers(mods: Modifiers) -> Vec<HeldKey> {
+fn held_keys_for_modifiers(sequence: ModifierSequence) -> Vec<HeldKey> {
+    let mods = sequence.flags();
     let mut keys = Vec::with_capacity(4);
     #[cfg(target_os = "macos")]
     if mods.contains(Modifiers::COMMAND) || mods.contains(Modifiers::SUPER) {
@@ -347,7 +353,7 @@ fn held_keys_for_modifiers(mods: Modifiers) -> Vec<HeldKey> {
 }
 
 #[cfg(target_os = "windows")]
-fn held_keys_for_modifiers(mods: Modifiers) -> Vec<HeldKey> {
+fn held_keys_for_modifiers(mods: ModifierSequence) -> Vec<HeldKey> {
     windows::ModifiersDown::default().resolve(mods)
 }
 

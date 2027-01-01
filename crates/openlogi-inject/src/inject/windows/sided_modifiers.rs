@@ -5,12 +5,12 @@ use super::{
     send_inputs,
 };
 use crate::inject::{HeldChordKind, HeldOutput, HoldTransition, with_held_output};
-use openlogi_core::binding::{BareModifiers, ModifierSide, Modifiers};
+use openlogi_core::binding::{BareModifiers, ModifierSequence, ModifierSide, Modifiers};
 
 pub(super) fn tap(mods: BareModifiers) {
     with_held_output(|held| {
         let inputs = modifier_inputs(
-            mods.modifiers(),
+            mods.sequence(),
             ForegroundLayout::current(),
             &ModifiersDown::current(held),
         );
@@ -22,27 +22,34 @@ pub(super) fn tap(mods: BareModifiers) {
 
 impl ModifiersDown {
     // 只有默认配置允许借用另一侧。显式左键与默认输出的左键共用同一个持有计数。
-    pub(in crate::inject) fn resolve(&self, mods: Modifiers) -> Vec<HeldKey> {
+    pub(in crate::inject) fn resolve(&self, mods: ModifierSequence) -> Vec<HeldKey> {
         let mut keys = Vec::with_capacity(4);
-        let ctrl = mods.control_side().or_else(|| {
-            mods.contains(Modifiers::COMMAND)
-                .then_some(ModifierSide::Default)
-        });
-        for (side, left, right) in [
-            (ctrl, HeldKey::Control, HeldKey::RightControl),
-            (mods.shift_side(), HeldKey::Shift, HeldKey::RightShift),
-            (mods.alt_side(), HeldKey::Alt, HeldKey::RightAlt),
-        ] {
-            let down = |key| modifier_vk(key).is_some_and(|vk| self.contains(vk));
-            keys.push(match side {
-                None => continue,
-                Some(ModifierSide::Right) => right,
-                Some(ModifierSide::Default) if !down(left) && down(right) => right,
-                Some(ModifierSide::Default | ModifierSide::Left) => left,
-            });
-        }
-        if mods.contains(Modifiers::SUPER) {
-            keys.push(HeldKey::Super);
+        for &modifier in mods.keys() {
+            let key = if modifier == Modifiers::SUPER {
+                HeldKey::Super
+            } else {
+                let (side, left, right) = if let Some(side) = modifier.shift_side() {
+                    (side, HeldKey::Shift, HeldKey::RightShift)
+                } else if let Some(side) = modifier.alt_side() {
+                    (side, HeldKey::Alt, HeldKey::RightAlt)
+                } else {
+                    // Windows 上 Cmd 与 Ctrl 共用同一个物理键。
+                    (
+                        modifier.control_side().unwrap_or(ModifierSide::Default),
+                        HeldKey::Control,
+                        HeldKey::RightControl,
+                    )
+                };
+                let down = |key| modifier_vk(key).is_some_and(|vk| self.contains(vk));
+                match side {
+                    ModifierSide::Right => right,
+                    ModifierSide::Default if !down(left) && down(right) => right,
+                    ModifierSide::Default | ModifierSide::Left => left,
+                }
+            };
+            if !keys.contains(&key) {
+                keys.push(key);
+            }
         }
         keys
     }
@@ -74,7 +81,7 @@ pub(super) const MODIFIER_KEYS: [HeldKey; 7] = [
 ];
 
 pub(super) fn modifier_inputs(
-    mods: Modifiers,
+    mods: ModifierSequence,
     layout: ForegroundLayout,
     down: &ModifiersDown,
 ) -> Vec<INPUT> {
@@ -87,10 +94,8 @@ pub(super) fn modifier_inputs(
 }
 
 pub(super) fn combo_modifiers(combo: &KeyCombo, down: &ModifiersDown) -> Vec<u16> {
-    let mut keys = down.resolve(combo.modifiers());
-    // 保持旧点按顺序：Cmd 在 Shift 前，普通 Ctrl 在 Shift 后。
-    if !combo.has_command() && combo.has_shift() && combo.has_control() {
-        keys.swap(0, 1);
-    }
-    keys.into_iter().filter_map(modifier_vk).collect()
+    down.resolve(combo.sequence())
+        .into_iter()
+        .filter_map(modifier_vk)
+        .collect()
 }

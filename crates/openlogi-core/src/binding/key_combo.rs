@@ -6,7 +6,7 @@ use nutype::nutype;
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use thiserror::Error;
 
-use super::modifiers::{ModifierSelectionError, Modifiers};
+use super::modifiers::{ModifierSelectionError, ModifierSequence, Modifiers};
 
 /// USB HID keyboard usage supported by custom shortcuts.
 ///
@@ -128,7 +128,7 @@ const fn validate_keyboard_usage(value: &u8) -> Result<(), KeyboardUsageError> {
 /// validated modifier bits and a USB HID usage.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct KeyCombo {
-    modifiers: Modifiers,
+    modifiers: ModifierSequence,
     key: KeyboardUsage,
 }
 
@@ -136,6 +136,7 @@ pub struct KeyCombo {
 struct KeyComboWire {
     modifiers: u16,
     key: KeyboardUsage,
+    order: Vec<u16>,
 }
 
 impl TryFrom<KeyComboWire> for KeyCombo {
@@ -145,16 +146,17 @@ impl TryFrom<KeyComboWire> for KeyCombo {
         let modifiers = Modifiers::from_bits(value.modifiers)
             .ok_or(KeyComboParseError::InvalidModifiers(value.modifiers))?;
         Ok(Self {
-            modifiers: modifiers.checked()?,
+            modifiers: ModifierSequence::from_wire(modifiers, &value.order)?,
             key: value.key,
         })
     }
 }
 
-impl From<KeyCombo> for KeyComboWire {
-    fn from(value: KeyCombo) -> Self {
+impl From<&KeyCombo> for KeyComboWire {
+    fn from(value: &KeyCombo) -> Self {
         Self {
-            modifiers: value.modifiers.bits(),
+            modifiers: value.modifiers().bits(),
+            order: value.modifiers.wire_order(),
             key: value.key,
         }
     }
@@ -168,11 +170,7 @@ impl Serialize for KeyCombo {
         if serializer.is_human_readable() {
             serializer.serialize_str(&self.rendered_label())
         } else {
-            KeyComboWire {
-                modifiers: self.modifiers.bits(),
-                key: self.key,
-            }
-            .serialize(serializer)
+            KeyComboWire::from(self).serialize(serializer)
         }
     }
 }
@@ -203,25 +201,25 @@ impl KeyCombo {
     /// Command on macOS, Control on Linux and Windows.
     #[must_use]
     pub const fn has_command(&self) -> bool {
-        self.modifiers.contains(Modifiers::COMMAND)
+        self.modifiers().contains(Modifiers::COMMAND)
     }
 
     /// Whether the chord includes Shift.
     #[must_use]
     pub const fn has_shift(&self) -> bool {
-        self.modifiers.shift_side().is_some()
+        self.modifiers().shift_side().is_some()
     }
 
     /// Whether the chord includes Control.
     #[must_use]
     pub const fn has_control(&self) -> bool {
-        self.modifiers.control_side().is_some()
+        self.modifiers().control_side().is_some()
     }
 
     /// Whether the chord includes Option/Alt.
     #[must_use]
     pub const fn has_option(&self) -> bool {
-        self.modifiers.alt_side().is_some()
+        self.modifiers().alt_side().is_some()
     }
 
     /// Whether the chord includes the logo key, written `Super`, `Win`, or
@@ -229,12 +227,18 @@ impl KeyCombo {
     /// Unlike [`Self::has_command`], it never becomes Control.
     #[must_use]
     pub const fn has_super(&self) -> bool {
-        self.modifiers.contains(Modifiers::SUPER)
+        self.modifiers().contains(Modifiers::SUPER)
     }
 
     /// The chord's modifiers, empty when it carries none.
     #[must_use]
     pub const fn modifiers(&self) -> Modifiers {
+        self.modifiers.flags()
+    }
+
+    /// 按下顺序，包含左右位置。
+    #[must_use]
+    pub const fn sequence(&self) -> ModifierSequence {
         self.modifiers
     }
 
@@ -294,7 +298,7 @@ impl FromStr for KeyCombo {
             return Err(KeyComboParseError::Empty);
         }
 
-        let mut modifiers = Modifiers::empty();
+        let mut modifiers = ModifierSequence::default();
         let mut key = None;
         for raw in input.split('+') {
             let token = raw.trim();
@@ -612,6 +616,7 @@ mod tests {
         assert_eq!(
             KeyCombo::try_from(KeyComboWire {
                 modifiers: 128,
+                order: vec![],
                 key: KeyboardUsage::try_from(0x04).expect("0x04 is a valid keyboard usage"),
             }),
             Err(KeyComboParseError::InvalidModifiers(128))
@@ -643,6 +648,7 @@ mod tests {
     #[test]
     fn a_chord_exposes_its_modifiers_and_an_empty_set_without_any() {
         let chord = "Shift+Ctrl+A".parse::<KeyCombo>().expect("valid chord");
+        assert_eq!(chord.rendered_label(), "Shift+Ctrl+A");
         assert_eq!(chord.modifiers(), Modifiers::CONTROL | Modifiers::SHIFT);
 
         let bare = "A".parse::<KeyCombo>().expect("valid chord");

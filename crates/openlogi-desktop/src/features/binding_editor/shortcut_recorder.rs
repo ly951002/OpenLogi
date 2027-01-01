@@ -2,15 +2,11 @@
 
 use std::rc::Rc;
 
-use gpui::{Context, FocusHandle, Keystroke, Modifiers, Subscription, Window};
+use gpui::{Context, FocusHandle, Modifiers, Subscription, Window};
 use openlogi_core::binding::{BareModifiers, KeyCombo};
 
 mod modifiers;
-#[cfg(not(target_os = "windows"))]
-use modifiers::side;
-use modifiers::{Pending, capture};
-#[cfg(target_os = "windows")]
-use windows::side;
+use modifiers::Pending;
 
 #[cfg(target_os = "windows")]
 mod windows;
@@ -37,24 +33,6 @@ pub(crate) enum Recording {
     ShiftedSymbol,
 }
 
-impl Recording {
-    /// The recording for `keystroke` while the window saw `held` modifiers
-    /// down.
-    ///
-    /// Every GPUI platform drops Shift from a digit or symbol key and reports
-    /// the shifted character instead: Shift+] arrives as `}` and Shift+1 as
-    /// `!`. Only `held`, which GPUI tracks from modifier changes, still shows
-    /// Shift. Without this check such a press is either rejected or, on a
-    /// layout whose shifted character is a key a chord can name (Shift+7
-    /// types `/` on German), recorded as a different chord.
-    pub(crate) fn from_press(keystroke: &Keystroke, held: Modifiers) -> Self {
-        if held.shift && !keystroke.modifiers.shift && is_symbol(&keystroke.key) {
-            return Self::ShiftedSymbol;
-        }
-        Self::from(keystroke)
-    }
-}
-
 /// Whether GPUI names `key` by a single character that has no case: a digit
 /// or a symbol. GPUI keeps Shift for letters and for named keys such as
 /// `tab` or `pageup`.
@@ -64,15 +42,6 @@ fn is_symbol(key: &str) -> bool {
         (characters.next(), characters.next()),
         (Some(character), None) if !character.is_alphabetic()
     )
-}
-
-impl From<&Keystroke> for Recording {
-    fn from(keystroke: &Keystroke) -> Self {
-        if keystroke.key == "escape" && !keystroke.modifiers.modified() {
-            return Self::Cancelled;
-        }
-        capture(keystroke.modifiers, Some(&keystroke.key), side)
-    }
 }
 
 /// A view that owns a [`ShortcutRecorder`].
