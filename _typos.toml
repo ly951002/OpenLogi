@@ -1,0 +1,6 @@
+[files]
+# 定制译文沿用上游的拼写检查范围，只检查英文源文件。
+extend-exclude = [
+  "crates/openlogi-ui/locales/custom/*.toml",
+  "!crates/openlogi-ui/locales/custom/en.toml",
+]
