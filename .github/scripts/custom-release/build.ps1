@@ -8,6 +8,9 @@ $env:CARGO_PROFILE_RELEASE_LTO = 'off'
 $env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS = '16'
 $env:CARGO_PROFILE_RELEASE_OPT_LEVEL = '2'
 $env:RUSTFLAGS = '-C target-feature=+crt-static'
+$plan = python "$PSScriptRoot/release.py" plan | ConvertFrom-Json
+if ($LASTEXITCODE) { throw '读取定制补丁号失败' }
+$env:OPENLOGI_CUSTOM_PATCH = [string]$plan.custom_patch
 cargo build --locked --release --target x86_64-pc-windows-msvc `
     -p openlogi-desktop -p openlogi-overlay -p openlogi-agent -p openlogi `
     --bin openlogi-desktop --bin openlogi-overlay --bin openlogi-agent --bin openlogi

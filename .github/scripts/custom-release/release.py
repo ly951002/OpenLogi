@@ -20,6 +20,8 @@ REPO = "ly951002/OpenLogi"
 BASE_URL = "https://ly951002.github.io/OpenLogi"
 MANIFEST = "latest.json"
 SUMS = "SHA256SUMS.txt"
+# 仅为指定上游正式版发布定制补丁。新上游版本默认从无后缀的首版开始。
+CUSTOM_PATCHES = {"v0.9.1": 1}
 REVIEW_PATHS = (".github/workflows", ".github/actions", ".github/scripts/custom-release",
                 "packaging/windows", "crates/openlogi-desktop/src/platform/updater",
                 "crates/openlogi-core/src/update_feed.rs", "crates/openlogi-core/src/brand.rs")
@@ -111,12 +113,20 @@ class Plan:
         return version(self.upstream_tag)
 
     @property
+    def custom_patch(self):
+        patch = CUSTOM_PATCHES.get(self.upstream_tag, 0)
+        if type(patch) is not int or not 0 <= patch <= 65535:
+            raise ValueError("定制补丁号超出范围")
+        return patch
+
+    @property
     def tag(self):
-        return self.upstream_tag + "-custom"
+        suffix = f".{self.custom_patch}" if self.custom_patch else ""
+        return self.upstream_tag + "-custom" + suffix
 
     @property
     def stem(self):
-        return f"OpenLogi-{self.version}-custom-x64"
+        return f"OpenLogi-{self.tag[1:]}-x64"
 
     @property
     def packages(self):
@@ -193,6 +203,8 @@ def manifest(plan, folder):
         "schema_version": 1, "channel": "stable", "version": plan.version, "tag": plan.tag,
         "release_url": f"https://github.com/{REPO}/releases/tag/{plan.tag}", "assets": assets,
     }
+    if plan.custom_patch:
+        data["custom_patch"] = plan.custom_patch
     return (json.dumps(data, indent=2) + "\n").encode()
 
 
@@ -324,6 +336,16 @@ def check_refs(plan, api, *, published=None):
         raise RuntimeError("定制标签已存在，不能复用")
 
 
+def release_order(tag):
+    upstream, separator, suffix = tag.partition("-custom")
+    if not separator or (suffix and not re.fullmatch(r"\.[1-9][0-9]{0,4}", suffix)):
+        raise ValueError("无效的定制版标签")
+    patch = int(suffix[1:]) if suffix else 0
+    if patch > 65535:
+        raise ValueError("定制补丁号超出范围")
+    return (*map(int, version(upstream).split(".")), patch)
+
+
 def find_release(plan, api):
     page = 1
     existing = None
@@ -332,10 +354,12 @@ def find_release(plan, api):
         for item in batch:
             # 只比较新规则的正式标签。历史版 1.0.2221、草稿及测试版不参与排序。
             tag = item["tag_name"]
-            if tag.endswith("-custom") and not item["draft"] and not item.get("prerelease"):
-                previous = version(tag.removesuffix("-custom"))
-                if tuple(map(int, previous.split("."))) > tuple(map(int, plan.version.split("."))):
+            if tag.startswith("v") and "-custom" in tag and not item["draft"] and not item.get("prerelease"):
+                if release_order(tag) > release_order(plan.tag):
                     raise RuntimeError("已有更新的定制正式版，禁止回退")
+                if (tag.startswith(plan.upstream_tag + "-custom") and tag != plan.tag
+                        and not (item["body"] or "").startswith(plan.marker(item["target_commitish"]))):
+                    raise RuntimeError("同版本的上游提交与已发布版本不一致")
             if item["tag_name"] == plan.tag:
                 commit = item["target_commitish"]
                 if (existing or not re.fullmatch("[0-9a-f]{40}", commit)
@@ -383,6 +407,15 @@ def publish(plan, folder, api, build_date):
     if item and not item["draft"]:
         return
     date = datetime.strptime(build_date, "%Y-%m-%d").date()
+    patch_note = ""
+    if plan.custom_patch:
+        patch_note = f"""
+### Custom patch {plan.custom_patch}
+
+If you are upgrading from the original v0.9.1-custom, quit OpenLogi and install
+the MSI manually or replace the portable folder once. That updater skips
+same-version patches. This build detects later patches and upstream releases.
+"""
     notes = f"""{plan.marker(plan.sha)}
 Windows x64 custom build for [{REPO}](https://github.com/{REPO}).
 
@@ -394,7 +427,7 @@ Windows x64 custom build for [{REPO}](https://github.com/{REPO}).
 - The MSI uses the same installation identity as upstream and can replace an existing installation.
 - Automated checks passed: Windows tests, shortcut recording, IPC, package layout and version checks.
 - Hardware and Typeless tests were not run by this workflow.
-
+{patch_note}
 ### One-time migration from 1.0.2221
 
 Custom versions now follow upstream. Windows Installer cannot automatically downgrade the old MSI.
@@ -408,7 +441,8 @@ Custom versions now follow upstream. Windows Installer cannot automatically down
 ```text
 {sums(plan, hashes).decode()}```
 """
-    fields = {"name": f"OpenLogi v{plan.version} Custom", "body": notes}
+    title = f"OpenLogi {plan.tag}" if plan.custom_patch else f"OpenLogi v{plan.version} Custom"
+    fields = {"name": title, "body": notes}
     if not item:
         item = api.request("POST", "/releases", {
             **fields, "tag_name": plan.tag, "target_commitish": plan.sha, "draft": True,
@@ -508,7 +542,7 @@ def main():
             raise RuntimeError("签名前摘要发生变化")
         sign(plan, args.folder)
         return
-    outputs = {"version": plan.version, "stem": plan.stem, "sha": plan.sha,
+    outputs = {"version": plan.version, "custom_patch": plan.custom_patch, "stem": plan.stem, "sha": plan.sha,
                "base": plan.base, "tag": plan.tag}
     if args.action == "plan":
         print(json.dumps(outputs))

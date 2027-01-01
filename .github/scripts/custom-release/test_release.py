@@ -63,6 +63,23 @@ class FakeGitHub:
 
 
 class VersionTest(unittest.TestCase):
+    @patch.dict(r.CUSTOM_PATCHES, {"v0.9.1": 1}, clear=True)
+    def test_custom_patch_follows_only_its_upstream(self):
+        plan = r.Plan("a" * 40, "b" * 40, "v0.9.1")
+        self.assertEqual(plan.version, "0.9.1")
+        self.assertEqual(plan.tag, "v0.9.1-custom.1")
+        self.assertEqual(plan.stem, "OpenLogi-0.9.1-custom.1-x64")
+        newer = r.Plan(plan.sha, "c" * 40, "v0.9.2")
+        self.assertEqual(newer.tag, "v0.9.2-custom")
+        self.assertEqual(newer.stem, "OpenLogi-0.9.2-custom-x64")
+
+    def test_patch_order_is_numeric_and_canonical(self):
+        tags = ["v0.9.1-custom", "v0.9.1-custom.1", "v0.9.1-custom.9", "v0.9.1-custom.10", "v0.9.2-custom"]
+        self.assertEqual(sorted(reversed(tags), key=r.release_order), tags)
+        for suffix in [".0", ".01", ".65536", ".1.2", "-rc", ".-1"]:
+            with self.subTest(suffix=suffix), self.assertRaises(ValueError):
+                r.release_order("v0.9.1-custom" + suffix)
+
     def test_canonical_stable_tag_and_msi_limits(self):
         for tag in ("v0.9.1", "v0.10.0", "v1.0.0", "v255.255.65535"):
             self.assertEqual(r.version(tag), tag[1:])
@@ -122,6 +139,7 @@ class ReleaseTest(unittest.TestCase):
         })
         env.start()
         self.addCleanup(env.stop)
+        self.enterContext(patch.dict(r.CUSTOM_PATCHES, {}, clear=True))
         self.plan = r.Plan("a" * 40, "b" * 40, "v0.9.1")
         self.api = FakeGitHub(self.plan)
         temp = tempfile.TemporaryDirectory()
@@ -202,6 +220,33 @@ class ReleaseTest(unittest.TestCase):
         for instruction in ("1.0.2221", "Back up", "quit OpenLogi", "Uninstall", self.plan.packages[0]):
             self.assertIn(instruction, self.api.release["body"])
         self.assertEqual(self.api.release["make_latest"], "true")
+
+    def test_signed_patch_and_next_upstream_are_separate_releases(self):
+        self.publish()
+        first = self.api.release
+        with patch.dict(r.CUSTOM_PATCHES, {"v0.9.1": 1}), tempfile.TemporaryDirectory() as directory:
+            plan = r.Plan("c" * 40, self.plan.base, "v0.9.1")
+            with patch.object(self.api, "request", return_value=[first]):
+                self.assertIsNone(r.find_release(plan, self.api))
+                with self.assertRaisesRegex(RuntimeError, "上游提交"):
+                    r.find_release(r.Plan(plan.sha, "d" * 40, plan.upstream_tag), self.api)
+            folder = Path(directory)
+            for name in plan.packages:
+                (folder / name).write_bytes(name.encode())
+            r.write_checksums(plan, folder)
+            r.sign(plan, folder)
+            api = FakeGitHub(plan)
+            r.publish(plan, folder, api, "2027-01-01")
+            data = json.loads((folder / r.MANIFEST).read_bytes())
+            self.assertEqual((data["version"], data["custom_patch"], data["tag"]), ("0.9.1", 1, plan.tag))
+            self.assertEqual(api.release["name"], "OpenLogi v0.9.1-custom.1")
+            self.assertFalse(api.release["prerelease"])
+            self.assertIn("manually", api.release["body"])
+            self.assertEqual(api.uploads, 7)
+            with patch.object(api, "request", return_value=[api.release, first]):
+                self.assertIsNone(r.find_release(r.Plan(plan.sha, "e" * 40, "v0.9.2"), api))
+                with patch.dict(r.CUSTOM_PATCHES, {}, clear=True), self.assertRaisesRegex(RuntimeError, "禁止回退"):
+                    r.find_release(plan, api)
 
     def test_another_commit_cannot_replace_a_published_version(self):
         self.publish()

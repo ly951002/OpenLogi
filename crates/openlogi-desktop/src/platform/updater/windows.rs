@@ -33,6 +33,8 @@ struct Manifest {
     schema_version: u32,
     channel: UpdateChannel,
     version: String,
+    #[serde(default)]
+    custom_patch: u16,
     tag: String,
     release_url: String,
     assets: Vec<Package>,
@@ -64,15 +66,20 @@ struct Candidate {
 struct Trust {
     key: PublicKey,
     current: Version,
+    current_patch: u16,
 }
 
 impl Trust {
     fn embedded() -> Result<Self> {
-        Self::new(
+        let mut trust = Self::new(
             option_env!("OPENLOGI_UPDATE_BASE_URL"),
             super::minisign_public_key(),
             env!("CARGO_PKG_VERSION"),
-        )
+        )?;
+        trust.current_patch = option_env!("OPENLOGI_CUSTOM_PATCH")
+            .unwrap_or("0")
+            .parse()?;
+        Ok(trust)
     }
 
     fn new(base: Option<&str>, key: Option<&str>, current: &str) -> Result<Self> {
@@ -81,6 +88,7 @@ impl Trust {
         Ok(Self {
             key,
             current: Version::parse(current)?,
+            current_patch: 0,
         })
     }
 
@@ -114,10 +122,18 @@ impl Trust {
                 && u16::try_from(version.patch).is_ok(),
             "清单通道或版本无效"
         );
-        if version <= self.current {
+        // 上游版本优先。同一上游版本内按补丁号比较，避免把 custom.N 当成预发布版。
+        if (&version, manifest.custom_patch) <= (&self.current, self.current_patch) {
             return Ok(None);
         }
-        let tag = format!("v{version}-custom");
+        let mut label = format!("{version}-custom");
+        let display_version = if manifest.custom_patch == 0 {
+            version
+        } else {
+            label = format!("{label}.{}", manifest.custom_patch);
+            Version::parse(&label)?
+        };
+        let tag = format!("v{label}");
         ensure!(
             manifest.tag == tag && manifest.release_url == format!("{RELEASES_URL}/tag/{tag}"),
             "发行来源不符"
@@ -134,7 +150,7 @@ impl Trust {
                 && a.format == format
         });
         let package = matches.next().context("没有匹配的 Windows 更新包")?;
-        let name = format!("OpenLogi-{version}-custom-x64.{format}");
+        let name = format!("OpenLogi-{label}-x64.{format}");
         ensure!(
             matches.next().is_none()
                 && package.name == name
@@ -148,7 +164,7 @@ impl Trust {
         Ok(Some(Candidate {
             feed,
             package,
-            version,
+            version: display_version,
         }))
     }
 

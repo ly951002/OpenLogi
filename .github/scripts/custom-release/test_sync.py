@@ -204,6 +204,19 @@ class SyncTest(unittest.TestCase):
             self.plan()
         self.assertEqual(sync.tips(), (self.base, self.custom))
 
+    def test_new_upstream_keeps_custom_changes_but_resets_patch(self):
+        self.tag = "v0.9.2"
+        head = self.upstream_change("Cargo.toml", '[workspace.package]\nversion = "0.9.2"\n')
+        result = self.plan()
+        self.assertEqual(result.upstream, head)
+        self.assertTrue(sync.contains(result.candidate, self.custom))
+        self.assertTrue(sync.contains(result.candidate, head))
+        self.assertIn("right alt", git("show", result.candidate + ":mouse.txt"))
+        self.assertEqual(sync.release.workspace_version(result.candidate), "0.9.2")
+        plan = sync.release.Plan(result.candidate, result.upstream, result.tag)
+        self.assertEqual(plan.tag, "v0.9.2-custom")
+        self.assertEqual(self.tip(), self.custom)
+
     def test_preview_in_fresh_checkout_cannot_write_or_dispatch(self):
         head = self.upstream_change()
         before = git("--git-dir", self.fork, "show-ref")

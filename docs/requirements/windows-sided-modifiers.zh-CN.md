@@ -9,7 +9,7 @@ Windows 版已支持独立修饰键、左右位置识别和组合键录制。MX 
 - [第一阶段：Windows 模拟右 Alt 的对照测试](windows-right-alt-validation.zh-CN.md)
 - [第四阶段：MX Master 4 后退键启停 Typeless 的实测记录](windows-mouse-typeless-validation.zh-CN.md)
 
-当前正式版为 [OpenLogi v0.9.1 Custom](https://github.com/ly951002/OpenLogi/releases/tag/v0.9.1-custom)。旧版 [OpenLogi Custom 1.0.2221](https://github.com/ly951002/OpenLogi/releases/tag/custom-20261231-e2c69db3c6e6) 基于上游 `0.9.0`，保留原标签和七个附件。旧版用户需按[一次性换版说明](windows-custom-automation.zh-CN.md#换版和实机验证)手动切换。正式签名仍需人工批准。
+上游 0.9.1 对应的首个定制版为 [OpenLogi v0.9.1 Custom](https://github.com/ly951002/OpenLogi/releases/tag/v0.9.1-custom)。旧版 [OpenLogi Custom 1.0.2221](https://github.com/ly951002/OpenLogi/releases/tag/custom-20261231-e2c69db3c6e6) 基于上游 `0.9.0`，保留原标签和七个附件。旧版用户需按[一次性换版说明](windows-custom-automation.zh-CN.md#换版和实机验证)手动切换。正式签名仍需人工批准。
 
 | 阶段与原始记录 | 已验证 | 尚待验证 |
 |---|---|---|
@@ -207,7 +207,7 @@ Fork 保持默认分支为 `custom`，在该分支维护[定制同步工作流](
 
 ### 第八阶段：严格沿用上游正式版本号
 
-以 [上游 v0.9.1](https://github.com/AprilNEA/OpenLogi/releases/tag/v0.9.1) 为例，定制标识只用于名称、标签和文件名。停止用 Git 提交数生成版本，不另设内部升级版本或定制修订号。
+以 [上游 v0.9.1](https://github.com/AprilNEA/OpenLogi/releases/tag/v0.9.1) 为例，定制标识只用于名称、标签和文件名。程序和 MSI 的三段版本号沿用上游正式版。第八阶段未设置定制修订号，后续定制补丁按下文单独编号。
 
 | 使用位置 | 目标值 |
 |---|---|
@@ -219,9 +219,19 @@ Fork 保持默认分支为 `custom`，在该分支维护[定制同步工作流](
 
 1. 从正式标签提取版本号，与该提交的工作区版本核对。两者不一致、版本格式异常或超出 MSI 可用范围时停止打包。
 2. 同步修改发布脚本、打包校验和 Windows 更新器。去掉主版本必须为 `1` 的限制，更新标签、文件名及下载地址检查。保留稳定通道、仓库、架构、大小、摘要和签名校验。
-3. 发布前按上游版本查重。已公开的标签及附件保持不变。手动构建可以反复验证同一版本，不能覆盖已有正式版。
+3. 发布前按完整定制标签查重。已公开的标签及附件保持不变。手动构建可以反复验证同一版本，不能覆盖已有正式版。
 
 验收时核对上表各处版本一致。测试 `0.9.1` 升至 `0.9.2`、`0.9.9` 升至 `0.10.0` 及跨主版本升级。同版、降级、预发布版、错误标签和来自其他仓库的下载地址均不得触发安装。
+
+#### 定制补丁编号与升级
+
+同一上游版本的首版使用 `v0.9.1-custom`，第一次修补使用 `v0.9.1-custom.1`，第二次使用 `v0.9.1-custom.2`。维护者仅在确定需要正式发布补丁时修改[发布脚本](../../.github/scripts/custom-release/release.py)的 `CUSTOM_PATCHES`，为对应上游标签指定递增的正整数。普通提交不会增加补丁号。已发布的标签和附件保留原样。
+
+构建脚本把补丁号写入 Windows 更新器。发布标签和安装包文件名包含补丁号，签名清单中的 `version` 仍为 `0.9.1`，另用 `custom_patch` 记录补丁号。首版清单省略此字段，更新器按 0 处理。更新器先比较上游版本，再比较补丁号，只接受更新的版本。
+
+已安装 `v0.9.1-custom` 的用户需要退出程序，手动安装一次补丁 MSI 或替换便携版。旧客户端会忽略同版本的补丁。跳过本次补丁也可以继续接收更高的上游版本。
+
+[自动同步](windows-custom-sync.zh-CN.md)继续获取上游正式版，合并定制代码并验证候选提交。上游升级到 `0.9.2` 时，首个定制版为 `v0.9.2-custom`，不继承 `0.9.1` 的补丁号。发布脚本和更新器的改动仍须人工审查，正式签名仍须人工批准。
 
 #### 第八阶段本地验证记录
 

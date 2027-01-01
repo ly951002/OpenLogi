@@ -19,11 +19,20 @@ fn fixture() -> (Trust, KeyPair, Value) {
 }
 
 fn version_fixture(current: &str, version: &str) -> (Trust, KeyPair, Value) {
+    patch_fixture(current, version, 0)
+}
+
+fn patch_fixture(current: &str, version: &str, patch: u16) -> (Trust, KeyPair, Value) {
     let pair = KeyPair::generate_unencrypted_keypair().unwrap();
     let trust = Trust::new(Some(UPDATE_BASE_URL), Some(&pair.pk.to_base64()), current).unwrap();
-    let tag = format!("v{version}-custom");
+    let suffix = if patch == 0 {
+        String::new()
+    } else {
+        format!(".{patch}")
+    };
+    let tag = format!("v{version}-custom{suffix}");
     let assets = ["msi", "zip"].map(|format| {
-        let name = format!("OpenLogi-{version}-custom-x64.{format}");
+        let name = format!("OpenLogi-{version}-custom{suffix}-x64.{format}");
         json!({"os":"windows", "arch":"x86_64", "format":format, "name":name,
             "url":format!("{RELEASES_URL}/download/{tag}/{name}"),
             "sha256":format!("{:x}",Sha256::digest(BYTES)), "size": BYTES.len(),
@@ -33,7 +42,7 @@ fn version_fixture(current: &str, version: &str) -> (Trust, KeyPair, Value) {
         trust,
         pair,
         json!({"schema_version":1, "channel":"stable", "tag":tag,
-        "version":version, "release_url":format!("{RELEASES_URL}/tag/{tag}"), "assets":assets}),
+        "version":version, "custom_patch":patch, "release_url":format!("{RELEASES_URL}/tag/{tag}"), "assets":assets}),
     )
 }
 
@@ -296,4 +305,53 @@ fn custom_windows_never_follows_upstream_or_beta() {
         openlogi_core::brand::RELEASES_URL,
         "https://github.com/ly951002/OpenLogi/releases"
     );
+}
+
+#[test]
+fn custom_patch_is_newer_on_the_same_upstream() {
+    let (trust, pair, data) = patch_fixture("0.9.1", "0.9.1", 1);
+    for source in [MSI, ZIP] {
+        let update = trust.select(signed(&pair, &data), source).unwrap().unwrap();
+        assert_eq!(update.version.to_string(), "0.9.1-custom.1");
+    }
+}
+
+#[test]
+fn upstream_version_takes_precedence_over_custom_patch() {
+    for (upstream, patch, newer) in [
+        ("0.9.0", 65535, false),
+        ("0.9.1", 0, false),
+        ("0.9.1", 8, false),
+        ("0.9.1", 9, false),
+        ("0.9.1", 10, true),
+        ("0.9.2", 0, true),
+    ] {
+        let (mut trust, pair, mut data) = patch_fixture("0.9.1", upstream, patch);
+        trust.current_patch = 9;
+        if patch == 0 {
+            data.as_object_mut().unwrap().remove("custom_patch");
+        }
+        for source in [MSI, ZIP] {
+            let update = trust.select(signed(&pair, &data), source).unwrap();
+            assert_eq!(update.is_some(), newer, "{upstream} custom.{patch}");
+        }
+    }
+}
+
+#[test]
+fn signed_patch_must_match_tag_and_package() {
+    let (trust, pair, data) = patch_fixture("0.9.1", "0.9.1", 1);
+    for (path, value) in [
+        ("/custom_patch", json!(2)),
+        ("/custom_patch", json!(65536)),
+        ("/tag", json!("v0.9.1-custom.01")),
+        ("/assets/0/name", json!("OpenLogi-0.9.1-custom-x64.msi")),
+    ] {
+        let mut bad = data.clone();
+        *bad.pointer_mut(path).unwrap() = value;
+        assert!(
+            trust.select(signed(&pair, &bad), MSI).is_err(),
+            "错误的补丁字段 {path}"
+        );
+    }
 }
