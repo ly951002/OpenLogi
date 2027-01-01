@@ -208,6 +208,12 @@ fn portable_and_unknown_never_stage_an_msi() {
 }
 
 #[test]
+fn installer_path_uses_windows_separators() {
+    let path = pending::root().unwrap().join("pending").join("update.msi");
+    assert!(!path.as_os_str().to_string_lossy().contains('/'));
+}
+
+#[test]
 fn both_checks_are_required_and_repeated_after_restart() {
     let (trust, pair, mut data) = fixture();
     let root = tempfile::tempdir().unwrap();

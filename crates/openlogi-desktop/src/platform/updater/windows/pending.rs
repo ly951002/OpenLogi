@@ -13,7 +13,8 @@ use super::{Candidate, InstallationSource, MAX_FEED, Request, SignedFeed, Trust}
 pub(super) fn root() -> Result<PathBuf> {
     let local = PathBuf::from(std::env::var_os("LOCALAPPDATA").context("缺少本地应用目录")?);
     ensure!(local.is_absolute(), "本地目录无效");
-    Ok(local.join("OpenLogi/custom-updates"))
+    // Windows Installer 无法打开混用正反斜杠的 MSI 路径。
+    Ok(local.join("OpenLogi").join("custom-updates"))
 }
 
 pub(super) fn stage(

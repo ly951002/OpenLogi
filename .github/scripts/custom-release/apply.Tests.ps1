@@ -10,6 +10,7 @@ Describe 'Windows 定制更新安装助手' {
         $env:OPENLOGI_RELAUNCH = Join-Path $TestDrive 'test.exe'
         Set-Content -LiteralPath $env:OPENLOGI_MSI -Value 'test'
         $env:OPENLOGI_SHA256 = (Get-FileHash -LiteralPath $env:OPENLOGI_MSI).Hash
+        Mock Get-FileHash { throw 'Get-FileHash unavailable' } -ParameterFilter { $null -ne $InputStream }
         Mock Start-Process { [pscustomobject]@{ExitCode=0} }
     }
 

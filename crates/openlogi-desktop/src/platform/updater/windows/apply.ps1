@@ -6,7 +6,13 @@ if ($parent) { $parent.WaitForExit() }
 $stream = $null
 try {
     $stream = [IO.File]::Open($package, 'Open', 'Read', 'Read')
-    if ((Get-FileHash -InputStream $stream -Algorithm SHA256).Hash -ne $env:OPENLOGI_SHA256) {
+    $sha256 = [Security.Cryptography.SHA256]::Create()
+    try {
+        $hash = [BitConverter]::ToString($sha256.ComputeHash($stream)).Replace('-', '')
+    } finally {
+        $sha256.Dispose()
+    }
+    if ($hash -ne $env:OPENLOGI_SHA256) {
         throw 'SHA256 mismatch'
     }
     $installer = Join-Path $env:SystemRoot 'System32\msiexec.exe'
