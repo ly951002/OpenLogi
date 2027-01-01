@@ -21,7 +21,7 @@ BASE_URL = "https://ly951002.github.io/OpenLogi"
 MANIFEST = "latest.json"
 SUMS = "SHA256SUMS.txt"
 # 仅为指定上游正式版发布定制补丁。新上游版本默认从无后缀的首版开始。
-CUSTOM_PATCHES = {"v0.9.1": 2}
+CUSTOM_PATCHES = {"v0.9.1": 3}
 REVIEW_PATHS = (".github/workflows", ".github/actions", ".github/scripts/custom-release",
                 "packaging/windows", "crates/openlogi-desktop/src/platform/updater",
                 "crates/openlogi-core/src/update_feed.rs", "crates/openlogi-core/src/brand.rs")
