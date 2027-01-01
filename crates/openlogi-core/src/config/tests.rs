@@ -18,6 +18,8 @@ mod links;
 mod migrations;
 mod per_app;
 mod schema;
+#[cfg(target_os = "windows")]
+mod sided_modifiers;
 mod wheel_hold;
 
 fn write_and_read(config: &Config) -> Config {

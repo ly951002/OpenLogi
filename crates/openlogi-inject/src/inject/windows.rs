@@ -19,14 +19,15 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{XBUTTON1, XBUTTON2};
 
 use openlogi_core::binding::{
-    Action, Effect, KeyCombo, KeyboardUsage, MediaKey, ModifierSide, Modifiers, MouseButton,
-    NativeAction, Shortcut,
+    Action, Effect, KeyCombo, KeyboardUsage, MediaKey, MouseButton, NativeAction, Shortcut,
 };
 use openlogi_core::scroll::ScrollDelta;
 
-use super::{HeldChordKind, HeldKey, HeldOutput, HoldTransition, KeyPhase, ScrollQuantizer};
+use super::{HeldKey, HeldOutput, KeyPhase, ScrollQuantizer};
 
 mod keyboard_layout;
+mod sided_modifiers;
+use sided_modifiers::{MODIFIER_KEYS, combo_modifiers};
 
 use keyboard_layout::ForegroundLayout;
 
@@ -225,16 +226,7 @@ pub(super) fn execute(action: &Action) {
         Effect::Click(button) => post_click(button),
         Effect::Shortcut(shortcut) => press_shortcut(shortcut),
         Effect::Key(combo) | Effect::HeldKey(combo) => press_combo(combo),
-        Effect::TapModifier(mods) => super::with_held_output(|held| {
-            let inputs = modifier_inputs(
-                mods.modifiers(),
-                ForegroundLayout::current(),
-                &ModifiersDown::current(held),
-            );
-            if !inputs.is_empty() {
-                send_inputs(&inputs);
-            }
-        }),
+        Effect::TapModifier(mods) => sided_modifiers::tap(mods),
         Effect::Scroll { dx, dy } => dispatch_scroll(dx, dy),
         Effect::Media(key) => dispatch_media(key),
         Effect::Native(native) => dispatch_native(native),
@@ -491,58 +483,7 @@ impl ModifiersDown {
             .filter(|&key| modifier_vk(key).is_some_and(|vk| self.contains(vk)))
             .collect()
     }
-
-    // 只有默认配置允许借用另一侧。显式左键与默认输出的左键共用同一个持有计数。
-    pub(super) fn resolve(&self, mods: Modifiers) -> Vec<HeldKey> {
-        let mut keys = Vec::with_capacity(4);
-        let ctrl = mods.control_side().or_else(|| {
-            mods.contains(Modifiers::COMMAND)
-                .then_some(ModifierSide::Default)
-        });
-        for (side, left, right) in [
-            (ctrl, HeldKey::Control, HeldKey::RightControl),
-            (mods.shift_side(), HeldKey::Shift, HeldKey::RightShift),
-            (mods.alt_side(), HeldKey::Alt, HeldKey::RightAlt),
-        ] {
-            let down = |key| modifier_vk(key).is_some_and(|vk| self.contains(vk));
-            keys.push(match side {
-                None => continue,
-                Some(ModifierSide::Right) => right,
-                Some(ModifierSide::Default) if !down(left) && down(right) => right,
-                Some(ModifierSide::Default | ModifierSide::Left) => left,
-            });
-        }
-        if mods.contains(Modifiers::SUPER) {
-            keys.push(HeldKey::Super);
-        }
-        keys
-    }
-
-    pub(super) fn transition(
-        &self,
-        output: &mut HeldOutput,
-        released: Option<&HeldChordKind>,
-        pressed: Option<&mut HeldChordKind>,
-    ) -> HoldTransition {
-        if let Some(kind) = pressed {
-            let keys = kind.held_keys_with(|mods| self.resolve(mods));
-            *kind = HeldChordKind::Resolved(keys, kind.tapped_key());
-            output.transition_around(released, Some(kind), &self.held_keys())
-        } else {
-            output.transition_around(released, None, &[])
-        }
-    }
 }
-
-const MODIFIER_KEYS: [HeldKey; 7] = [
-    HeldKey::Control,
-    HeldKey::RightControl,
-    HeldKey::Shift,
-    HeldKey::RightShift,
-    HeldKey::Alt,
-    HeldKey::RightAlt,
-    HeldKey::Super,
-];
 
 /// 系统内置动作不指定位置，继续检查任意一侧是否按下。
 fn modifier_down(vk: u16) -> bool {
@@ -635,24 +576,6 @@ fn combo_inputs(
         layout,
         down,
     ))
-}
-
-fn modifier_inputs(mods: Modifiers, layout: ForegroundLayout, down: &ModifiersDown) -> Vec<INPUT> {
-    let keys: Vec<_> = down
-        .resolve(mods)
-        .into_iter()
-        .filter_map(modifier_vk)
-        .collect();
-    chord_inputs(None, &keys, layout, down)
-}
-
-fn combo_modifiers(combo: &KeyCombo, down: &ModifiersDown) -> Vec<u16> {
-    let mut keys = down.resolve(combo.modifiers());
-    // 保持旧点按顺序：Cmd 在 Shift 前，普通 Ctrl 在 Shift 后。
-    if !combo.has_command() && combo.has_shift() && combo.has_control() {
-        keys.swap(0, 1);
-    }
-    keys.into_iter().filter_map(modifier_vk).collect()
 }
 
 /// Emit one edge for the physical keys whose ownership changed.
@@ -792,171 +715,7 @@ mod tests {
         modifier_down_with, native_chord, send_inputs, shell_command,
     };
 
-    #[test]
-    fn sided_modifiers_emit_matching_edges_for_taps_and_holds() {
-        let layout = ForegroundLayout::current();
-        for (label, vk, scan, extended) in [
-            ("LAlt", 0xa4, 0x38, 0),
-            ("RAlt", 0xa5, 0x38, KEYEVENTF_EXTENDEDKEY),
-            ("LCtrl", 0xa2, 0x1d, 0),
-            ("RCtrl", 0xa3, 0x1d, KEYEVENTF_EXTENDEDKEY),
-            ("LShift", 0xa0, 0x2a, 0),
-            ("RShift", 0xa1, 0x36, 0),
-        ] {
-            let chord = format!("{label}+F12").parse::<KeyCombo>().unwrap();
-            let tap = combo_inputs(&chord, layout, &ModifiersDown::default()).unwrap();
-            let bare = label
-                .parse::<openlogi_core::binding::BareModifiers>()
-                .unwrap();
-            let keys = super::super::held_keys_for_modifiers(bare.modifiers());
-            assert_eq!(keys.len(), 1);
-            let held = held_key(keys[0], layout).unwrap();
-            let lone = super::modifier_inputs(bare.modifiers(), layout, &ModifiersDown::default());
-            assert_eq!(lone.len(), 2);
-            assert!(
-                super::modifier_inputs(bare.modifiers(), layout, &ModifiersDown(vec![vk]))
-                    .is_empty()
-            );
-            assert_eq!(tap.len(), 4);
-            for (index, up, flag) in [(0, false, 0), (3, true, KEYEVENTF_KEYUP)] {
-                for input in [tap[index], lone[usize::from(up)], key_input(held, up)] {
-                    // SAFETY: 两种构造方式均生成键盘事件。
-                    let ki = unsafe { input.Anonymous.ki };
-                    assert_eq!(
-                        (ki.wVk, ki.wScan, ki.dwFlags),
-                        (vk, scan, extended | flag),
-                        "{label}"
-                    );
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn sided_modifiers_in_mixed_chords_use_only_the_requested_side() {
-        let tap = |text: &str, down: &[u16]| {
-            edges(
-                &combo_inputs(
-                    &text.parse().unwrap(),
-                    ForegroundLayout::current(),
-                    &ModifiersDown(down.to_vec()),
-                )
-                .unwrap(),
-            )
-        };
-        for (chord, ctrl, alt) in [
-            ("LCtrl+RAlt+F12", 0xa2, 0xa5),
-            ("RCtrl+LAlt+F12", 0xa3, 0xa4),
-        ] {
-            assert_eq!(
-                tap(chord, &[]),
-                [
-                    (ctrl, false),
-                    (alt, false),
-                    (0x7b, false),
-                    (0x7b, true),
-                    (alt, true),
-                    (ctrl, true)
-                ]
-            );
-            assert_eq!(tap(chord, &[ctrl, alt]), [(0x7b, false), (0x7b, true)]);
-        }
-        assert_eq!(
-            tap("RShift+Space", &[0xa0]),
-            [(0xa1, false), (0x20, false), (0x20, true), (0xa1, true)]
-        );
-        assert_eq!(
-            tap("LCtrl+A", &[0xa3]),
-            [(0xa2, false), (0x41, false), (0x41, true), (0xa2, true)]
-        );
-        assert_eq!(tap("Ctrl+A", &[0xa3]), [(0x41, false), (0x41, true)]);
-    }
-
-    #[test]
-    fn sided_modifiers_hold_and_replace_respect_physical_owners() {
-        use super::{HeldChordKind, HeldOutput};
-        use openlogi_core::binding::HeldKeys;
-        let mut output = HeldOutput::default();
-        let bare = |s: &str| HeldChordKind::Modifiers(s.parse().unwrap());
-        let mut right = bare("RCtrl");
-        let mut shared =
-            HeldChordKind::Chord("RCtrl+LAlt+F12".parse().unwrap(), HeldKeys::WholeChord);
-        let mut left = bare("LCtrl");
-        let physical_left = ModifiersDown(vec![0xa2]);
-        assert_eq!(
-            physical_left
-                .transition(&mut output, None, Some(&mut right))
-                .down,
-            [HeldKey::RightControl]
-        );
-        assert!(
-            physical_left
-                .transition(&mut output, None, Some(&mut left))
-                .down
-                .is_empty()
-        );
-        let both = ModifiersDown(vec![0xa2, 0xa3]);
-        assert_eq!(
-            both.transition(&mut output, None, Some(&mut shared)).down,
-            [HeldKey::Alt, HeldKey::Key(usage("F12"))]
-        );
-        assert!(
-            both.transition(&mut output, Some(&right), None)
-                .up
-                .is_empty()
-        );
-        assert!(
-            both.transition(&mut output, Some(&left), None)
-                .up
-                .is_empty()
-        );
-        let mut replacement = bare("RAlt");
-        let change = both.transition(&mut output, Some(&shared), Some(&mut replacement));
-        assert_eq!(
-            change.up,
-            [
-                HeldKey::RightControl,
-                HeldKey::Alt,
-                HeldKey::Key(usage("F12"))
-            ]
-        );
-        assert_eq!(change.down, [HeldKey::RightAlt]);
-        assert_eq!(
-            both.transition(&mut output, Some(&replacement), None).up,
-            [HeldKey::RightAlt]
-        );
-        assert!(output.owners.is_empty());
-    }
-
-    #[test]
-    fn sided_modifiers_default_remembers_which_side_it_borrowed() {
-        use super::{HeldChordKind, HeldOutput};
-        let mut output = HeldOutput::default();
-        let none = ModifiersDown::default();
-        for (label, vk, key) in [
-            ("LAlt", 0xa4, HeldKey::Alt),
-            ("RAlt", 0xa5, HeldKey::RightAlt),
-        ] {
-            let mut explicit = HeldChordKind::Modifiers(label.parse().unwrap());
-            let mut default = HeldChordKind::Modifiers("Alt".parse().unwrap());
-            assert_eq!(
-                none.transition(&mut output, None, Some(&mut explicit)).down,
-                [key]
-            );
-            let down = ModifiersDown(vec![vk]);
-            assert!(
-                down.transition(&mut output, None, Some(&mut default))
-                    .down
-                    .is_empty()
-            );
-            assert!(
-                down.transition(&mut output, Some(&explicit), None)
-                    .up
-                    .is_empty()
-            );
-            assert_eq!(none.transition(&mut output, Some(&default), None).up, [key]);
-        }
-    }
+    mod sided_modifiers;
 
     fn usage(label: &str) -> KeyboardUsage {
         label
